@@ -159,24 +159,6 @@ public class KnowledgeService {
     }
 
     /**
-     * 语义检索并返回父子装配后的上下文。
-     *
-     * 与原始子块搜索的区别：命中子块后恢复整个父章节，适合 RAG 生成和端到端质量测评；
-     * 原始搜索接口继续返回子块，保持已有调用方兼容。
-     */
-    public KnowledgeSearchResponse searchContext(String query, int topK) {
-        int bounded = Math.min(Math.max(topK, 1), MAX_TOP_K);
-        int candidateLimit = Math.min(MAX_TOP_K, Math.max(bounded, bounded * 2));
-        List<KnowledgeChunk> hits = vectorSearchService.search(query, candidateLimit);
-        List<KnowledgeChunk> contexts = vectorSearchService.assemble(
-                hits, properties.getRetrieval().getContextBudget());
-        List<KnowledgeSearchResponse.Chunk> result = distinctByContent(contexts, bounded).stream()
-                .map(c -> new KnowledgeSearchResponse.Chunk(c.getContent(), c.getMetadata()))
-                .toList();
-        return KnowledgeSearchResponse.of(result);
-    }
-
-    /**
      * 按规范化内容去重并限制返回条数。
      *
      * 空白差异不影响正文语义，因此统一压缩空白后作为去重键；保留融合排序中的首次出现，

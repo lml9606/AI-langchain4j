@@ -56,6 +56,20 @@ public class KnowledgeController {
     }
 
     /**
+     * 父子装配检索：返回完整父章节上下文，供 RAG 生成和端到端质量测评使用。
+     *
+     * @param query 检索词（必填非空）
+     * @param topK  期望返回的上下文组数（默认 3，内部仍有检索上限）
+     * @return 装配后的上下文列表
+     */
+    @GetMapping("/search-context")
+    public ApiResponse<KnowledgeSearchResponse> searchContext(
+            @RequestParam @NotBlank(message = "query 不能为空") String query,
+            @RequestParam(defaultValue = "3") int topK) {
+        return ApiResponse.success(knowledgeService.searchContext(query, topK));
+    }
+
+    /**
      * 文件上传导入：multipart 上传 PDF/Word/Markdown/txt，服务端解析文本后走父子分块落库。
      *
      * 特殊条件：单文件失败不中断整批（逐文件结果供重试失败项）；块归属当前登录用户（私有库）；
