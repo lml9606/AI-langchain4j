@@ -24,13 +24,52 @@ public record Allocation(ContextScene scene,
                          Map<BlockType, Integer> usedTokens,
                          Map<BlockType, String> dropReasons,
                          int totalUsed,
-                         int totalBudget) {
+                         int totalBudget,
+                         boolean success,
+                         String errorCode,
+                         String errorMessage) {
+
+    /** 强制块本身就超出预算时的稳定错误码，供调用方做分支判断和日志检索。 */
+    public static final String ERROR_CONTEXT_TOO_LONG = "CONTEXT_TOO_LONG";
 
     /** 归一化：所有映射做不可变拷贝，保证分配结果输出后不被调用方改写。 */
     public Allocation {
         segments = immutableSegments(segments);
         usedTokens = immutableTokens(usedTokens);
         dropReasons = immutableReasons(dropReasons);
+        errorCode = errorCode == null ? "" : errorCode;
+        errorMessage = errorMessage == null ? "" : errorMessage;
+    }
+
+    /** 构造成功的分配结果。 */
+    public static Allocation success(ContextScene scene,
+                                     Map<BlockType, List<String>> segments,
+                                     Map<BlockType, Integer> usedTokens,
+                                     Map<BlockType, String> dropReasons,
+                                     int totalUsed, int totalBudget) {
+        return new Allocation(scene, segments, usedTokens, dropReasons,
+                totalUsed, totalBudget, true, "", "");
+    }
+
+    /**
+     * 构造分配失败结果：强制块需求超过总预算，没有任何裁减空间。
+     *
+     * 用返回失败而不是抛异常，和项目里 ToolResult 的失败语义保持一致；
+     * 调用方必须判断 failed() 并决定降级方式，不能继续用空内容调模型。
+     *
+     * @param scene          调用场景
+     * @param totalBudget    本次预算
+     * @param requiredTokens 强制块实际需要的 token
+     */
+    public static Allocation failure(ContextScene scene, int totalBudget, int requiredTokens) {
+        return new Allocation(scene, Map.of(), Map.of(), Map.of(), 0, totalBudget, false,
+                ERROR_CONTEXT_TOO_LONG,
+                "输入内容过长：需要 " + requiredTokens + " token，预算 " + totalBudget + " token");
+    }
+
+    /** 分配是否失败；调用方在使用 content()/segments() 之前必须判断。 */
+    public boolean failed() {
+        return !success;
     }
 
     /** 取某块的完整文本；块不存在返回空串（调用方可以直接拼接，无需判空）。 */
@@ -60,6 +99,9 @@ public record Allocation(ContextScene scene,
      * 便于用日志检索直接观察预算是否被某一块长期吃满。
      */
     public String logLine() {
+        if (!success) {
+            return "[context] scene=" + scene + " failed code=" + errorCode + " " + errorMessage;
+        }
         StringBuilder sb = new StringBuilder(160);
         sb.append("[context] scene=").append(scene)
                 .append(" total=").append(totalUsed).append('/').append(totalBudget)

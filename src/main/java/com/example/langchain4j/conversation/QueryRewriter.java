@@ -82,6 +82,12 @@ public class QueryRewriter {
                     ContextBlock.single(BlockType.SUMMARY, topicsLine(topics)),
                     ContextBlock.of(BlockType.HISTORY, historySegments(history)),
                     ContextBlock.single(BlockType.QUERY, "用户最新输入：" + cleaned)));
+            // 强制块超预算时不改写，宁可失忆也要保证本轮能继续
+            if (allocation.failed()) {
+                log.warn("[rewrite] context budget failed, degrade to original: {}",
+                        allocation.errorMessage());
+                return RewriteResult.degrade(cleaned);
+            }
             JsonNode node = llmGateway.generateJson(LlmRequest.of(model,
                     allocation.content(BlockType.SYSTEM),
                     renderUserPrompt(allocation)).scene("rewrite"));

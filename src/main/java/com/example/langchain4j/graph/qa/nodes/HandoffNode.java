@@ -11,13 +11,19 @@ import java.util.Map;
 
 /**
  * 转人工节点：知识库检索无结果时的出口。
- * 返回固定转人工提示，不进入 LLM 生成（避免模型在无资料时编造答案）。
- * 同时写入 HANDOFF 标记：服务层看到标记后自动创建工单，接入运营闭环。
+ *
+ * 处理流程：
+ * 1. 记录触发转人工的意图、查询长度和根因，便于排查检索质量；
+ * 2. 返回固定转人工提示，不进入 LLM 生成，避免模型在无资料时编造；
+ * 3. 写入 HANDOFF 标记，服务层据此自动创建工单。
+ *
+ * 出参：RESULT 转人工文案、HANDOFF=true。
  */
 @Slf4j
 @Component
 public class HandoffNode implements NodeAction<WorkflowState> {
 
+    /** 提示词模板：DB 配置优先，缺失时回退代码默认值。 */
     private final PromptTemplateService promptTemplateService;
 
     /** 注入提示词服务。 */
@@ -25,7 +31,12 @@ public class HandoffNode implements NodeAction<WorkflowState> {
         this.promptTemplateService = promptTemplateService;
     }
 
-    /** 检索无结果时返回固定转人工提示并写入 HANDOFF 标记。 */
+    /**
+     * 能力：在无可用资料时把会话交给人工，并留下可追踪的标记。
+     *
+     * @param state 图状态，读取意图、查询、上下文和根因用于日志
+     * @return RESULT 转人工文案、HANDOFF=true
+     */
     @Override
     public Map<String, Object> apply(WorkflowState state) {
         // 步骤1：记录触发转人工的意图与查询，便于排查检索质量

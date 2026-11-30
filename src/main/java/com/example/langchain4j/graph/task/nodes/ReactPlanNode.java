@@ -34,15 +34,28 @@ import java.util.Map;
  *
  * 模型只产出结构化动作，不执行工具；工具白名单、参数形状、步数和停止条件都在这里
  * 先做一次防御校验。真正的权限、Schema、限流和超时仍由 ToolExecutor 在执行节点复核。
+ *
+ * 处理流程：
+ * 1. 达到步数上限直接停止，不再请求模型；
+ * 2. 只把白名单里的只读工具交给模型；
+ * 3. 解析模型动作：final 或 call_tool，非法动作按停止处理；
+ * 4. 工具名再校验一次白名单，参数必须是 JSON 对象。
+ *
+ * 出参：REACT_ACTION 下一步动作、REACT_DONE 是否结束、REACT_STOP_REASON 停止原因。
  */
 @Slf4j
 @Component
 public class ReactPlanNode implements NodeAction<WorkflowState> {
 
+    /** 模型调用入口：负责重试、熔断、限流和 token 统计。 */
     private final LlmGateway llmGateway;
+    /** 提示词模板：DB 配置优先，缺失时回退代码默认值。 */
     private final PromptTemplateService promptTemplateService;
+    /** ReAct 白名单：决定模型能看到哪些只读工具。 */
     private final ReactToolCatalog toolCatalog;
+    /** 全局配置：步数上限、reason 长度、规划输出 token 上限。 */
     private final AgentProperties properties;
+    /** 上下文预算装配器：工具目录和观察历史超预算时转失败分支。 */
     private final ContextAssembler contextAssembler;
 
     /** 注入模型网关、提示词服务、ReAct 白名单、步数配置和上下文预算装配器；规划节点本身无状态。 */
@@ -94,8 +107,12 @@ public class ReactPlanNode implements NodeAction<WorkflowState> {
             // 步骤6：调用模型只生成结构化动作；节点本身不执行数据库查询或工具副作用。
             String systemPrompt = promptTemplateService.resolve(
                     "REACT_PLAN_SYSTEM", PromptTemplates.REACT_PLAN_SYSTEM);
+            String userPrompt = buildUserPrompt(state, tools, maxSteps);
+            if (userPrompt == null) {
+                return fail("上下文预算不足，无法组装规划请求");
+            }
             JsonNode node = llmGateway.generateJson(
-                    LlmRequest.of(state.model(), systemPrompt, buildUserPrompt(state, tools, maxSteps))
+                    LlmRequest.of(state.model(), systemPrompt, userPrompt)
                             .maxOutputTokens(Math.max(1,
                                     properties.getReact().getPlanMaxOutputTokens()))
                             .scene("react-plan"));
@@ -195,6 +212,10 @@ public class ReactPlanNode implements NodeAction<WorkflowState> {
                                 + "，最多允许：" + maxSteps),
                 ContextBlock.single(BlockType.TOOLS, catalog.toString()),
                 ContextBlock.of(BlockType.HISTORY, observations)));
+        if (allocation.failed()) {
+            log.warn("[react-plan] context budget failed: {}", allocation.errorMessage());
+            return null;
+        }
         return allocation.content(BlockType.QUERY)
                 + "\n\n可用只读工具：\n" + allocation.content(BlockType.TOOLS)
                 + "\n已有观察：\n"

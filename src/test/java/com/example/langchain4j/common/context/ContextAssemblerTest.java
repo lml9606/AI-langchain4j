@@ -1,6 +1,5 @@
 package com.example.langchain4j.common.context;
 
-import com.example.langchain4j.common.exception.BizException;
 import com.example.langchain4j.config.AgentProperties;
 import org.junit.jupiter.api.Test;
 
@@ -8,7 +7,6 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 上下文装配器单测：只验证预算算法，不调用模型、不依赖 Spring。
@@ -41,15 +39,34 @@ class ContextAssemblerTest {
         assertThat(allocation.logLine()).contains("scene=GENERATE");
     }
 
-    /** 强制块自身超出预算时直接失败，而不是静默截断 system。 */
+    /** 强制块自身超出预算时返回失败结果，而不是抛异常或静默截断 system。 */
     @Test
-    void rejectsWhenMandatoryBlocksExceedBudget() {
+    void returnsFailureWhenMandatoryBlocksExceedBudget() {
         ContextAssembler assembler = assembler(ContextScene.GENERATE, 1000, Map.of(), Map.of());
 
-        assertThatThrownBy(() -> assembler.allocate(ContextScene.GENERATE, List.of(
-                block(BlockType.SYSTEM, 2000))))
-                .isInstanceOf(BizException.class)
-                .hasMessageContaining("输入内容过长");
+        Allocation allocation = assembler.allocate(ContextScene.GENERATE, List.of(
+                block(BlockType.SYSTEM, 2000)));
+
+        assertThat(allocation.failed()).isTrue();
+        assertThat(allocation.success()).isFalse();
+        assertThat(allocation.errorCode()).isEqualTo(Allocation.ERROR_CONTEXT_TOO_LONG);
+        assertThat(allocation.errorMessage()).contains("2000").contains("1000");
+        assertThat(allocation.content(BlockType.SYSTEM)).isEmpty();
+    }
+
+    /** 强制块正好占满预算不算失败：只是没有额度留给可选块。 */
+    @Test
+    void allowsMandatoryBlocksExactlyFillingBudget() {
+        ContextAssembler assembler = assembler(ContextScene.GENERATE, 1000, Map.of(), Map.of());
+
+        Allocation allocation = assembler.allocate(ContextScene.GENERATE, List.of(
+                block(BlockType.SYSTEM, 900),
+                block(BlockType.QUERY, 100),
+                block(BlockType.RETRIEVAL, 500)));
+
+        assertThat(allocation.success()).isTrue();
+        assertThat(allocation.has(BlockType.RETRIEVAL)).isFalse();
+        assertThat(allocation.slack()).isZero();
     }
 
     /** 保底之和超预算时按固定顺序降级：记忆先被清空，摘要和检索保留。 */

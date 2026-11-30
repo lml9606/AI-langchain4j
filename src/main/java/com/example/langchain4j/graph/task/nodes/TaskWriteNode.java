@@ -29,14 +29,25 @@ import java.util.Map;
  * 多步语义：每步使用独立幂等键 confirmationId#stepNo；前面步骤成功、后面步骤失败时
  * 不回滚已提交步骤（业务写已各自提交），失败步骤由运行台账记录，重试会先重放已完成步骤。
  * 这里再次校验确认标记和幂等键，防止图被外部伪造或误路由后直接产生副作用。
+ *
+ * 处理流程：
+ * 1. 从状态读取已确认的写计划，空计划用顶层参数兜底成单步；
+ * 2. 逐步调用 ToolExecutor，写契约、Schema、限流、超时都由执行器复核；
+ * 3. 任一步失败立即停止，失败步骤保留轨迹，不回滚已提交步骤；
+ * 4. 汇总轨迹和证据，交给回答节点解释结果。
+ *
+ * 出参：TASK_TRACE、TASK_EVIDENCE、ERROR；不直接写业务表。
  */
 @Slf4j
 @Component
 public class TaskWriteNode implements NodeAction<WorkflowState> {
 
+    /** 工具执行器：写契约、幂等、权限、限流和超时都在这里统一收口。 */
     private final ToolExecutor toolExecutor;
+    /** 全局配置：证据/轨迹上限等。 */
     private final AgentProperties properties;
 
+    /** 注入工具执行器和展示上限配置；写权限与幂等由执行器保证。 */
     public TaskWriteNode(ToolExecutor toolExecutor, AgentProperties properties) {
         this.toolExecutor = toolExecutor;
         this.properties = properties;
@@ -157,6 +168,7 @@ public class TaskWriteNode implements NodeAction<WorkflowState> {
         }
     }
 
+    /** 能力：构造只包含 error 的失败增量，路由据此进入兜底。 */
     private Map<String, Object> fail(String message) {
         Map<String, Object> updates = new LinkedHashMap<>();
         updates.put(WorkflowState.ERROR, message);

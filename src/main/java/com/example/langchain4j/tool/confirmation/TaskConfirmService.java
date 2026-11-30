@@ -29,9 +29,13 @@ import java.util.Map;
 @Service
 public class TaskConfirmService {
 
+    /** 写节点：按已确认计划执行写工具，幂等和权限由工具层保证。 */
     private final TaskWriteNode taskWriteNode;
+    /** 回答节点：把执行轨迹和证据合成最终答复。 */
     private final TaskAnswerNode taskAnswerNode;
+    /** 收尾节点：统一生成参考依据、清理本轮状态。 */
     private final FinalizeNode finalizeNode;
+    /** 任务台账：记录每个步骤的执行结果，供重放和排查。 */
     private final TaskRunService taskRunService;
 
     public TaskConfirmService(TaskWriteNode taskWriteNode,

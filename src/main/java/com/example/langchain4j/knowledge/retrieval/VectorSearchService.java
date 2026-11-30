@@ -15,8 +15,11 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 混合检索服务：稠密语义（BGE-M3 + pgvector 余弦）与稀疏词权重（jieba 分词 + hashing → sparsevec 内积）
@@ -28,6 +31,10 @@ import java.util.Set;
 @Slf4j
 @Service
 public class VectorSearchService {
+
+    /** 查询中的英文技术标识符：只提取含大写或数字的词，避免把 Java 这类泛词当成强排序信号。 */
+    private static final Pattern TECHNICAL_IDENTIFIER =
+            Pattern.compile("(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9_.+#-]*)(?![A-Za-z0-9_])");
 
     private final KnowledgeChunkMapper knowledgeChunkMapper;
     private final EmbeddingService embeddingService;
@@ -88,8 +95,12 @@ public class VectorSearchService {
             return KnowledgeRetrievalResult.empty();
         }
         List<KnowledgeChunk> chunks = hits.stream().map(ScoredChunk::chunk).toList();
+        double topFusionScore = hits.stream()
+                .mapToDouble(ScoredChunk::score)
+                .max()
+                .orElse(0.0);
         return new KnowledgeRetrievalResult(
-                buildContext(assemble(chunks, contextBudget)), hits.size(), hits.get(0).score());
+                buildContext(assemble(chunks, contextBudget)), hits.size(), topFusionScore);
     }
 
     /** 带融合分的检索：内部复用同一套双通道召回与 RRF 融合。 */
@@ -103,15 +114,22 @@ public class VectorSearchService {
         // 步骤1：双通道独立宽召回（各取候选池大小，给 RRF 融合留出排序余地）
         List<KnowledgeChunk> dense = denseSearch(query, userId, privateOnly);
         List<KnowledgeChunk> sparse = sparseSearch(query, userId, privateOnly);
-        // 步骤2：RRF 融合去重排序并截断返回
-        List<ScoredChunk> fused = fuse(dense, sparse, k);
+        // 步骤2：先保留完整候选池做词面重排；若过早截断 topK，后面的精确命中没有机会进入父章节装配。
+        int candidateLimit = Math.max(k, dense.size() + sparse.size());
+        List<ScoredChunk> fused = fuse(dense, sparse, candidateLimit);
+        List<ScoredChunk> ranked = rerankByTechnicalIdentifiers(query, fused);
+        List<ScoredChunk> result = ranked.stream().limit(k).toList();
         long costMs = System.currentTimeMillis() - start;
-        double topScore = fused.isEmpty() ? 0.0 : fused.get(0).score();
-        metrics.recordRetrieval(dense.size(), sparse.size(), fused.size(), topScore, costMs);
+        // 技术标识符重排只改变展示顺序；证据置信度仍取原 RRF 最高分，避免精确命中因基础排名低而被误判为弱证据。
+        double topScore = result.stream()
+                .mapToDouble(ScoredChunk::score)
+                .max()
+                .orElse(0.0);
+        metrics.recordRetrieval(dense.size(), sparse.size(), result.size(), topScore, costMs);
         log.info("[vector] search done, queryLength={}, topK={}, privateOnly={}, dense={}, sparse={}, fused={}, costMs={}",
-                query.length(), k, privateOnly, dense.size(), sparse.size(), fused.size(),
+                query.length(), k, privateOnly, dense.size(), sparse.size(), result.size(),
                 costMs);
-        return fused;
+        return result;
     }
 
     /** 使用默认条数和默认可见范围检索知识块。 */
@@ -150,18 +168,113 @@ public class VectorSearchService {
     }
 
     /**
-     * RRF 融合：score = Σ 1/(k + rank)，rank 从 1 起，两路分数叠加后降序取 topK。
-     * 单路为空时退化为另一路的 topK 截断（不融合，行为等价单通道检索）。
+     * 按查询中的英文技术标识符做稳定重排，不修改 RRF 融合分。
+     *
+     * 输入为已融合候选和原始查询；输出按“命中标识符数量降序，RRF 分降序”排序的新列表。
+     * 查询没有技术标识符时原样返回，保证普通问题不被无依据地改变顺序。
      */
-    private List<ScoredChunk> fuse(List<KnowledgeChunk> dense, List<KnowledgeChunk> sparse, int topK) {
+    private List<ScoredChunk> rerankByTechnicalIdentifiers(String query, List<ScoredChunk> candidates) {
+        Set<String> identifiers = technicalIdentifiers(query);
+        if (identifiers.isEmpty() || candidates.size() < 2) {
+            return candidates;
+        }
+        List<RankedChunk> ranked = new ArrayList<>(candidates.size());
+        for (ScoredChunk candidate : candidates) {
+            int matched = 0;
+            for (String identifier : identifiers) {
+                if (containsIdentifier(candidate.chunk().getContent(), identifier)) {
+                    matched++;
+                }
+            }
+            ranked.add(new RankedChunk(candidate, matched));
+        }
+        // 精确标识符先分组、RRF 分只做组内排序：技术题里 G1、TLAB、MethodHandle 往往比泛化语义词更有区分度。
+        ranked.sort((left, right) -> {
+            int byIdentifier = Integer.compare(right.matched(), left.matched());
+            return byIdentifier != 0
+                    ? byIdentifier
+                    : Double.compare(right.chunk().score(), left.chunk().score());
+        });
+        return ranked.stream().map(RankedChunk::chunk).toList();
+    }
+
+    /**
+     * 从查询提取需要精确匹配的英文技术标识符。
+     *
+     * 仅保留含数字、全大写缩写或内部大写的单词，例如 G1、JDK、TLAB、HashMap；
+     * 普通首字母大写单词 Java 不计入，避免所有 Java 题得到相同加分。
+     */
+    private Set<String> technicalIdentifiers(String query) {
+        Set<String> identifiers = new java.util.LinkedHashSet<>();
+        Matcher matcher = TECHNICAL_IDENTIFIER.matcher(query);
+        while (matcher.find()) {
+            String term = matcher.group(1);
+            if (isTechnicalIdentifier(term)) {
+                identifiers.add(term.toLowerCase(Locale.ROOT));
+            }
+        }
+        return Set.copyOf(identifiers);
+    }
+
+    /** 判断单词是否是技术标识符：含数字，或至少有一个非首字母的大写字符。 */
+    private boolean isTechnicalIdentifier(String term) {
+        boolean hasDigit = false;
+        boolean hasInternalUppercase = false;
+        for (int i = 0; i < term.length(); i++) {
+            char ch = term.charAt(i);
+            hasDigit |= Character.isDigit(ch);
+            hasInternalUppercase |= i > 0 && Character.isUpperCase(ch);
+        }
+        return term.length() >= 2 && (hasDigit || hasInternalUppercase);
+    }
+
+    /**
+     * 判断文本是否包含完整技术标识符，避免 G1 误命中 G10。
+     *
+     * content 为空时返回 false；identifier 已在调用前转小写。
+     */
+    private boolean containsIdentifier(String content, String identifier) {
+        if (content == null || content.isBlank()) {
+            return false;
+        }
+        String normalized = content.toLowerCase(Locale.ROOT);
+        int from = 0;
+        while (from <= normalized.length() - identifier.length()) {
+            int index = normalized.indexOf(identifier, from);
+            if (index < 0) {
+                return false;
+            }
+            int before = index - 1;
+            int after = index + identifier.length();
+            boolean leftBoundary = before < 0 || !isAsciiWord(normalized.charAt(before));
+            boolean rightBoundary = after >= normalized.length() || !isAsciiWord(normalized.charAt(after));
+            if (leftBoundary && rightBoundary) {
+                return true;
+            }
+            from = index + 1;
+        }
+        return false;
+    }
+
+    /** ASCII 单词字符边界；中文、空白和标点都可作为技术标识符边界。 */
+    private boolean isAsciiWord(char ch) {
+        return ch == '_' || ch >= '0' && ch <= '9'
+                || ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z';
+    }
+
+    /**
+     * RRF 融合：score = Σ 1/(k + rank)，rank 从 1 起，两路分数叠加后降序取候选池。
+     * 单路为空时按同一 RRF 量纲折算排名；候选池会在技术标识符重排后再截断为调用方 topK。
+     */
+    private List<ScoredChunk> fuse(List<KnowledgeChunk> dense, List<KnowledgeChunk> sparse, int candidateLimit) {
         if (dense.isEmpty() && sparse.isEmpty()) {
             return List.of();
         }
         if (dense.isEmpty()) {
-            return rankOnly(sparse, topK);
+            return rankOnly(sparse, candidateLimit);
         }
         if (sparse.isEmpty()) {
-            return rankOnly(dense, topK);
+            return rankOnly(dense, candidateLimit);
         }
         Map<Long, Double> scores = new LinkedHashMap<>();
         Map<Long, KnowledgeChunk> byId = new LinkedHashMap<>();
@@ -169,7 +282,7 @@ public class VectorSearchService {
         accumulate(scores, byId, sparse);
         return scores.entrySet().stream()
                 .sorted(Map.Entry.<Long, Double>comparingByValue().reversed())
-                .limit(topK)
+                .limit(candidateLimit)
                 .map(e -> new ScoredChunk(byId.get(e.getKey()), e.getValue()))
                 .toList();
     }
@@ -452,6 +565,10 @@ public class VectorSearchService {
 
     /** 带融合分的命中块：score 仅用于本轮证据强弱评估，不写入实体。 */
     private record ScoredChunk(KnowledgeChunk chunk, double score) {
+    }
+
+    /** 技术标识符重排中间结果：matched 为命中的不同查询标识符数量。 */
+    private record RankedChunk(ScoredChunk chunk, int matched) {
     }
 
     /** 拼接检索上下文；无结果返回空串，供 prompt 组装降级 */

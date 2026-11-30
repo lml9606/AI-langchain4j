@@ -20,11 +20,21 @@ import java.util.Map;
  *
  * 一个确认令牌可以包含多步写计划（每步独立幂等键），但用户只确认一次；
  * 真正的执行发生在 POST /api/agent/confirm 之后，由确认执行链路携带 approved=true 完成。
+ *
+ * 处理流程：
+ * 1. 从状态解析待确认步骤，空计划用顶层参数兜底成单步；
+ * 2. 只接受白名单写工具，只读或未知工具直接跳过；
+ * 3. 创建确认令牌，得到 confirmationId 和逐步参数摘要；
+ * 4. 令牌创建失败时清空确认卡片，转兜底节点。
+ *
+ * 出参：TASK_CONFIRMATION_REQUIRED、TASK_CONFIRMATION_ID、TASK_PENDING_ACTION、RESULT、
+ * TASK_CONFIDENCE、TASK_CONFIDENCE_REASON、ERROR。
  */
 @Slf4j
 @Component
 public class TaskConfirmNode implements NodeAction<WorkflowState> {
 
+    /** 确认服务：创建一次性令牌和确认卡片，TTL 与幂等由它保证。 */
     private final ConfirmationService confirmationService;
 
     public TaskConfirmNode(ConfirmationService confirmationService) {

@@ -1,0 +1,9 @@
+{
+  "passRate" : 1.0,
+  "avgCoverage" : 1.0,
+  "caseCount" : 20,
+  "suite" : "full",
+  "caseFile" : "eval/golden-holdout-round3.jsonl",
+  "createdAt" : "2026-11-27T17:31:12.094089200",
+  "commit" : "unknown"
+}

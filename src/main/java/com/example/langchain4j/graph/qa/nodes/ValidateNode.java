@@ -25,25 +25,40 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * 分层质量校验。规则层始终执行，检查空回答、过短和模型自曝错误；证据层只对知识问答
- * 检查回答对资料的词面支撑度；LLM 质检按需执行，只在高风险、低证据、deep、重试轮、
- * 上下文不完整或支撑不足时调用。
+ * 分层质量校验节点：先跑便宜的规则，再决定要不要花一次 LLM 调用。
+ *
+ * 校验流程（成本从低到高）：
+ * 1. 规则层：空回答、过短、格式错误 → 直接判失败；
+ * 2. 非知识问答（闲聊/代码生成）→ 直接通过，不查证据；
+ * 3. 证据层：知识问答必须带检索资料，并计算回答对资料的词面支撑度；
+ * 4. LLM 层：只在高风险、低证据、deep、重试轮、上下文不完整或支撑不足时调用。
  *
  * 这样既保留防幻觉能力，又避免每个简单问题都多付一次 3~4 秒的 LLM 质检。
+ *
+ * 由 AgentGraphBuilder 挂在 validate 节点，出参写 VALIDATION（结果+问题码+原因）、
+ * RETRY_COUNT（失败时 +1）和 FINAL_CONFIDENCE（最终置信度）。
  */
 @Slf4j
 @Component
 public class ValidateNode implements NodeAction<WorkflowState> {
 
+    /** 问题码：输出格式问题，路由据此决定重试生成还是转兜底。 */
     public static final String ISSUE_FORMAT = "format";
+    /** 问题码：回答与检索资料不匹配，路由据此触发纠错重查。 */
     public static final String ISSUE_GROUNDING = "grounding";
 
+    /** 模型调用入口，仅在需要 LLM 质检时使用。 */
     private final LlmGateway llmGateway;
+    /** 提示词模板：DB 配置优先，缺失时回退代码默认值。 */
     private final PromptTemplateService promptTemplateService;
+    /** 证据评估器：计算回答对资料的词面支撑度。 */
     private final EvidenceAssessor evidenceAssessor;
+    /** 全局配置：重试上限、最短回答长度、校验原因截断长度等。 */
     private final AgentProperties properties;
+    /** 上下文预算装配器：质检输入超预算时走 fail-open。 */
     private final ContextAssembler contextAssembler;
 
+    /** 注入质检所需的模型、模板、证据评估、配置和上下文预算。 */
     public ValidateNode(LlmGateway llmGateway, PromptTemplateService promptTemplateService,
                         EvidenceAssessor evidenceAssessor, AgentProperties properties,
                         ContextAssembler contextAssembler) {
@@ -53,7 +68,14 @@ public class ValidateNode implements NodeAction<WorkflowState> {
         this.properties = properties;
         this.contextAssembler = contextAssembler;
     }
-
+    /**
+     * 能力：对生成结果做分层校验，返回状态增量；不修改回答本身。
+     *
+     * 先规则、再证据、最后按需 LLM，任何一层判失败都会增加重试计数并记录问题码。
+     *
+     * @param state 图状态，读取回答、意图、检索资料、风险等级和重试次数
+     * @return VALIDATION 校验结果、RETRY_COUNT 重试计数、FINAL_CONFIDENCE 最终置信度
+     */
     @Override
     public Map<String, Object> apply(WorkflowState state) {
         if (!isValid(state.result(), state.intent())) {
@@ -105,6 +127,12 @@ public class ValidateNode implements NodeAction<WorkflowState> {
         return updates;
     }
 
+    /**
+     * 能力：记录一次校验失败，并把重试计数加一。
+     *
+     * @param issue  问题码，决定路由走向（format 重试生成，grounding 触发纠错重查）
+     * @param reason 失败原因，按配置长度截断后写入状态
+     */
     private Map<String, Object> fail(WorkflowState state, String issue, String reason) {
         int retries = state.retryCount() + 1;
         log.warn("[validate] failed, intent={}, issue={}, retryCount={}, resultLength={}",
@@ -114,12 +142,23 @@ public class ValidateNode implements NodeAction<WorkflowState> {
                 WorkflowState.VALIDATION, WorkflowState.Validation.of(false, issue, truncate(reason)));
     }
 
+    /**
+     * 能力：调用模型做语义质检，判断候选回答是否被参考资料支撑。
+     *
+     * 上下文超预算时 fail-open（返回通过），宁可漏检也不阻塞用户拿到回答；
+     * 模型输出无法解析时同样视为通过，避免把格式问题升级成整轮失败。
+     */
     private QaResult llmCheck(WorkflowState state) {
         // 问题和候选回答必须完整参与判断，参考资料超出预算时按段落边界截断
         Allocation allocation = contextAssembler.allocate(ContextScene.VALIDATE, List.of(
                 ContextBlock.single(BlockType.QUERY, "用户需求：\n" + nullSafe(state.effectiveQuery())),
                 ContextBlock.single(BlockType.RETRIEVAL, "参考资料：\n" + nullSafe(state.context())),
                 ContextBlock.single(BlockType.ANSWER, "候选回答：\n" + nullSafe(state.result()))));
+        // 强制块超预算时无法质检，按 fail-open 处理，避免用户因质检输入过长而收不到回答
+        if (allocation.failed()) {
+            log.warn("[validate] context budget failed, skip llm check: {}", allocation.errorMessage());
+            return QaResult.pass();
+        }
         String userPrompt = allocation.content(BlockType.QUERY)
                 + "\n\n" + allocation.content(BlockType.RETRIEVAL)
                 + "\n\n" + allocation.content(BlockType.ANSWER);
@@ -146,6 +185,7 @@ public class ValidateNode implements NodeAction<WorkflowState> {
         }
     }
 
+    /** 能力：按配置上限截断失败原因，避免超长文本落进状态和日志。 */
     private String truncate(String text) {
         if (text == null) {
             return "";
@@ -154,6 +194,7 @@ public class ValidateNode implements NodeAction<WorkflowState> {
         return text.length() <= maxLength ? text : text.substring(0, maxLength);
     }
 
+    /** 能力：判断回答是否满足最低格式要求（非空、非过短）。 */
     private boolean isValid(String result, String intent) {
         if (result == null || result.isBlank()) {
             return false;
@@ -173,6 +214,7 @@ public class ValidateNode implements NodeAction<WorkflowState> {
         return text == null ? "" : text;
     }
 
+    /** LLM 质检结果：valid 表示是否通过，issue/reason 仅在失败时有意义。 */
     private record QaResult(boolean valid, String issue, String reason) {
         static QaResult pass() {
             return new QaResult(true, "", "");

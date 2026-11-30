@@ -26,7 +26,6 @@ import java.util.concurrent.TimeUnit;
 public final class EvalPipeline {
 
     private static final Logger log = LoggerFactory.getLogger(EvalPipeline.class);
-    private static final String GOLDEN_RESOURCE = "eval/golden-retrieval.jsonl";
     private static final String BASELINE_FILE = "src/test/resources/eval/baseline.json";
     private static final String BASELINE_RESOURCE = "eval/baseline.json";
     /** 允许的指标回退幅度：超过 5 个百分点视为回归，避免正常波动天天告警。 */
@@ -71,12 +70,12 @@ public final class EvalPipeline {
         LocalDateTime startedAt = LocalDateTime.now();
         Path runDir = config.outputDir().resolve(startedAt.format(RUN_ID_FORMAT));
         Files.createDirectories(runDir);
-        log.info("[eval-pipeline] start suite={}, baseUrl={}, output={}",
-                config.suite(), config.baseUrl(), runDir);
+        log.info("[eval-pipeline] start suite={}, caseFile={}, baseUrl={}, output={}",
+                config.suite(), config.caseFile(), config.baseUrl(), runDir);
 
         // 阶段一：加载并校验测评集，smoke 只取前 10 条，避免每次 PR 都跑全量
         List<EvalCase> golden = EvalCase.selectSuite(
-                EvalCase.loadClasspath(GOLDEN_RESOURCE), config.suite());
+                EvalCase.loadClasspath(config.caseFile()), config.suite());
         EvalCase.validate(golden);
         EvalLlmClient llmClient = new EvalLlmClient(config);
         EvalAuthorAgent.AuthorOutcome authored = new EvalAuthorAgent(config, llmClient).prepare(golden);
@@ -94,7 +93,7 @@ public final class EvalPipeline {
         Files.writeString(runDir.resolve("verdict.md"), verdict.report(), StandardCharsets.UTF_8);
 
         // 基线对比：无基线时只产出候选文件，绝不自动覆盖已提交的基线
-        Baseline baseline = readBaseline();
+        Baseline baseline = applicableBaseline(readBaseline());
         Regression regression = compareBaseline(baseline, verdict.stats());
         boolean passed = verdict.overallPass() && !regression.regressed();
 
@@ -117,6 +116,7 @@ public final class EvalPipeline {
     private String renderAuthor(EvalAuthorAgent.AuthorOutcome authored, List<EvalCase> golden) {
         return "# 出题阶段\n\n"
                 + "- 套件: " + config.suite() + "\n"
+                + "- 测评集: " + config.caseFile() + "\n"
                 + "- 基础样本: " + golden.size() + "\n"
                 + "- 执行样本: " + authored.cases().size() + "\n\n"
                 + authored.report();
@@ -157,6 +157,22 @@ public final class EvalPipeline {
     }
 
     /**
+     * 只保留与本次 caseFile 匹配的基线。
+     *
+     * 检索回归集和 holdout 是不同测评对象；不匹配时按“无基线”处理，这样 holdout
+     * 达到门禁后可以生成自己的候选文件，不会误用主回归基线。
+     */
+    private Baseline applicableBaseline(Baseline baseline) {
+        if (baseline == null) {
+            return null;
+        }
+        if (baseline.caseFile() == null || baseline.caseFile().isBlank()) {
+            return baseline;
+        }
+        return baseline.caseFile().equals(config.caseFile()) ? baseline : null;
+    }
+
+    /**
      * 对比基线：通过率或平均覆盖率回退超过 5 个百分点即判回归。
      *
      * 套件不同、样本量缺失时跳过对比，避免拿 smoke 的成绩去要求 full，造成假回归。
@@ -167,6 +183,11 @@ public final class EvalPipeline {
         }
         if (baseline.caseCount() <= 0) {
             return new Regression(false, "基线缺少样本数，跳过对比");
+        }
+        if (baseline.caseFile() != null && !baseline.caseFile().isBlank()
+                && !baseline.caseFile().equals(config.caseFile())) {
+            return new Regression(false, "基线测评集=" + baseline.caseFile()
+                    + "，本次测评集=" + config.caseFile() + "，跳过对比");
         }
         if (baseline.suite() != null && !baseline.suite().isBlank()
                 && !baseline.suite().equalsIgnoreCase(config.suite())) {
@@ -190,6 +211,7 @@ public final class EvalPipeline {
         Map<String, Object> meta = new LinkedHashMap<>();
         meta.put("timestamp", startedAt.toString());
         meta.put("suite", config.suite());
+        meta.put("caseFile", config.caseFile());
         meta.put("caseCount", stats.total());
         meta.put("baseUrl", config.baseUrl());
         meta.put("model", config.llmAvailable() ? config.llmModel() : "rule-only");
@@ -210,7 +232,7 @@ public final class EvalPipeline {
     /** 生成候选基线；只写进本次运行目录，是否提升为正式基线由人评审后决定。 */
     private void writeBaselineCandidate(Path path, EvalReviewerAgent.Stats stats) throws IOException {
         Baseline candidate = new Baseline(stats.passRate(), stats.avgCoverage(), stats.total(),
-                config.suite(), LocalDateTime.now().toString(), gitCommit());
+                config.suite(), config.caseFile(), LocalDateTime.now().toString(), gitCommit());
         String json = JsonUtil.mapper().writerWithDefaultPrettyPrinter().writeValueAsString(candidate);
         Files.writeString(path, json, StandardCharsets.UTF_8);
         log.info("[eval-pipeline] 已生成候选基线 {}，确认后复制到 {}",
@@ -289,7 +311,7 @@ public final class EvalPipeline {
 
     /** 已提交的基线：只保留门禁需要的最小字段，避免基线文件膨胀。 */
     record Baseline(double passRate, double avgCoverage, int caseCount,
-                    String suite, String createdAt, String commit) {
+                    String suite, String caseFile, String createdAt, String commit) {
     }
 
     /** 基线对比结论：regressed 为 false 时 detail 仍然要展示，说明为什么没参与对比。 */

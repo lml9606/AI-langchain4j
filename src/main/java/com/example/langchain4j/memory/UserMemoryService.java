@@ -268,6 +268,13 @@ public class UserMemoryService {
                     ContextBlock.single(BlockType.SYSTEM, systemPrompt),
                     ContextBlock.single(BlockType.QUERY, "用户：\n" + truncate(query)
                             + "\n\n助手：\n" + truncate(answer))));
+            // 抽取输入超预算属于单条消息异常，标记任务失败，不影响主对话
+            if (allocation.failed()) {
+                log.warn("[memory] context budget failed: {}", allocation.errorMessage());
+                markTaskQuietly(taskKey, "FAILED");
+                metrics.recordMemoryExtract("failed");
+                return;
+            }
             JsonNode node = llmGateway.generateJson(LlmRequest.of(resolveModel(),
                             allocation.content(BlockType.SYSTEM), allocation.content(BlockType.QUERY))
                     .maxOutputTokens(Math.max(128, properties.getMemory().getExtractMaxOutputTokens()))

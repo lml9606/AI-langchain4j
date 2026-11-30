@@ -28,15 +28,29 @@ import java.util.Map;
  *
  * 证据清单由系统统一追加（不依赖模型自觉引用），保证每条回答都有可追溯来源；
  * 置信度采用确定性启发式，便于离线复现与验证，不引入额外 LLM 判分成本。
+ *
+ * 处理流程：
+ * 1. 汇总工具证据与执行轨迹；
+ * 2. 优先让模型基于证据组织回答；模型不可用或上下文超预算时走确定性摘要；
+ * 3. 过输出敏感词审核；
+ * 4. 计算置信度并统一追加参考依据。
+ *
+ * 出参：RESULT 回答、TASK_CONFIDENCE 置信度、TASK_CONFIDENCE_REASON 置信度理由、
+ * TOKEN_USAGE 用量。
  */
 @Slf4j
 @Component
 public class TaskAnswerNode implements NodeAction<WorkflowState> {
 
+    /** 模型调用入口：负责重试、熔断、限流和 token 统计。 */
     private final LlmGateway llmGateway;
+    /** 输出侧敏感词门禁：命中后整段替换为拒答文案。 */
     private final OutputGuardService outputGuardService;
+    /** 提示词模板：DB 配置优先，缺失时回退代码默认值。 */
     private final PromptTemplateService promptTemplateService;
+    /** 全局配置：证据条数、片段长度、轨迹条数等展示上限。 */
     private final AgentProperties properties;
+    /** 上下文预算装配器：证据输入超预算时走确定性回答。 */
     private final ContextAssembler contextAssembler;
 
     /** 注入 LLM、输出安全审核、提示词服务与上下文预算装配器。 */
@@ -52,7 +66,14 @@ public class TaskAnswerNode implements NodeAction<WorkflowState> {
         this.contextAssembler = contextAssembler;
     }
 
-    /** 基于工具轨迹和证据生成回答，计算置信度并统一追加参考依据。 */
+    /**
+     * 能力：把工具轨迹与证据合成最终答复，并给出可解释的置信度。
+     *
+     * 不抛异常：模型失败、超预算、输出被拦截都降级为确定性结果。
+     *
+     * @param state 图状态，读取任务证据、执行轨迹和 ReAct 停止原因
+     * @return RESULT、TASK_CONFIDENCE、TASK_CONFIDENCE_REASON、TOKEN_USAGE
+     */
     @Override
     public Map<String, Object> apply(WorkflowState state) {
         List<Map<String, Object>> evidence = state.taskEvidence();
@@ -60,20 +81,16 @@ public class TaskAnswerNode implements NodeAction<WorkflowState> {
         String stopReason = state.reactStopReason();
         String answer;
         Integer tokenUsage = null;
-        try {
-            // 步骤1：优先让模型基于证据组织自然语言回答
-            LlmResult result = llmGateway.generate(LlmRequest.of(state.model(),
-                    promptTemplateService.resolve("TASK_ANSWER_SYSTEM", PromptTemplates.TASK_ANSWER_SYSTEM),
-                    buildUserPrompt(state, evidence, trace, stopReason)).scene("task-answer"));
+        String systemPrompt = promptTemplateService.resolve(
+                "TASK_ANSWER_SYSTEM", PromptTemplates.TASK_ANSWER_SYSTEM);
+        String userPrompt = buildUserPrompt(state, evidence, trace, stopReason);
+        LlmResult result = userPrompt == null ? null : generateAnswer(state, systemPrompt, userPrompt);
+        if (result == null) {
+            // 步骤2：上下文超预算或模型不可用时降级为确定性摘要，保证任务轮仍有可读结果
+            answer = deterministicAnswer(trace, evidence, stopReason);
+        } else {
             answer = result.text();
             tokenUsage = result.tokenUsage();
-        } catch (BizException e) {
-            // 步骤2：模型不可用时降级为确定性摘要，保证任务轮仍有可读结果
-            log.warn("[task-answer] llm failed, use deterministic summary: {}", e.getMessage());
-            answer = deterministicAnswer(trace, evidence, stopReason);
-        } catch (Exception e) {
-            log.error("[task-answer] unexpected error, use deterministic summary", e);
-            answer = deterministicAnswer(trace, evidence, stopReason);
         }
         // 步骤3：输出侧安全审核（与主生成同一套敏感词门禁）
         if (outputGuardService.blocked(answer)) {
@@ -158,7 +175,29 @@ public class TaskAnswerNode implements NodeAction<WorkflowState> {
         // 任务回答不允许丢证据，超限时直接失败提示用户缩小查询范围，而不是悄悄少答
         Allocation allocation = contextAssembler.allocate(ContextScene.TASK_ANSWER,
                 List.of(ContextBlock.single(BlockType.QUERY, builder.toString())));
+        if (allocation.failed()) {
+            log.warn("[task-answer] context budget failed: {}", allocation.errorMessage());
+            return null;
+        }
         return allocation.content(BlockType.QUERY);
+    }
+
+    /**
+     * 调用模型生成任务回答。
+     *
+     * 任何 LLM 异常都返回 null，由调用方统一降级为确定性摘要，避免两条降级路径分叉。
+     */
+    private LlmResult generateAnswer(WorkflowState state, String systemPrompt, String userPrompt) {
+        try {
+            return llmGateway.generate(LlmRequest.of(state.model(), systemPrompt, userPrompt)
+                    .scene("task-answer"));
+        } catch (BizException e) {
+            log.warn("[task-answer] llm failed, use deterministic summary: {}", e.getMessage());
+            return null;
+        } catch (Exception e) {
+            log.error("[task-answer] unexpected error, use deterministic summary", e);
+            return null;
+        }
     }
 
     /** 模型不可用时的确定性答复：直接汇总工具结果，不编造 */

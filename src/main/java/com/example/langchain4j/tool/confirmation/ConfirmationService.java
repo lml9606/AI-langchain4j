@@ -44,10 +44,15 @@ import java.util.UUID;
 public class ConfirmationService {
 
 
+    /** Redis 客户端：存确认令牌、会话 pending 标记和撤销状态。 */
     private final RedissonClient redissonClient;
+    /** 全局配置：令牌 TTL、stale 判定等。 */
     private final AgentProperties properties;
+    /** 工具台账服务：记录确认、执行、失败等状态流转。 */
     private final ToolExecutionService toolExecutionService;
+    /** 任务运行台账：run_id = confirmationId，一个确认对应一个批次。 */
     private final TaskRunService taskRunService;
+    /** JSON 序列化器：独立副本，避免污染全局 ObjectMapper 配置。 */
     private final ObjectMapper objectMapper = JsonUtil.copyMapper();
 
     public ConfirmationService(RedissonClient redissonClient, AgentProperties properties,

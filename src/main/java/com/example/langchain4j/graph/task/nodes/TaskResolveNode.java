@@ -34,14 +34,27 @@ import java.util.Set;
  *
  * 本节点只产出业务动作候选，不执行工具，也不校验真实业务权限、状态或工具策略。
  * 真实执行约束由固定执行节点、工具执行器和领域服务负责。
+ *
+ * 处理流程：
+ * 1. 一次模型调用同时判断操作类型并抽取参数；
+ * 2. 操作类型与目标表必须落在允许集合内，非法值直接报错而不是猜测；
+ * 3. 必要参数缺失时不进入执行节点，产出追问文案；
+ * 4. 输出动作候选，由后续节点决定读、写或确认。
+ *
+ * 出参：TASK_OPERATION、TASK_ARGS、TASK_PLAN、TASK_READ_TARGET、TASK_MISSING、
+ * TASK_CLARIFY 等；模型或解析失败时写 ERROR。
  */
 @Slf4j
 @Component
 public class TaskResolveNode implements NodeAction<WorkflowState> {
 
+    /** 模型调用入口：负责重试、熔断、限流和 token 统计。 */
     private final LlmGateway llmGateway;
+    /** 提示词模板：DB 配置优先，缺失时回退代码默认值。 */
     private final PromptTemplateService promptTemplateService;
+    /** 全局配置：ReAct 开关和步数等。 */
     private final AgentProperties properties;
+    /** 上下文预算装配器：解析输入超预算时直接写错误。 */
     private final ContextAssembler contextAssembler;
 
     /** 注入模型网关、提示词服务和 ReAct 配置；节点本身无本地状态，可安全复用。 */
@@ -54,8 +67,10 @@ public class TaskResolveNode implements NodeAction<WorkflowState> {
     }
 
     /**
-     * 解析用户请求并写入操作类型、参数和缺失项。
-     * 缺少必要参数时直接生成追问文案，不进入读写执行节点。
+     * 能力：把自然语言请求解析成任务动作候选，缺参时生成追问而不是硬猜。
+     *
+     * @param state 图状态，读取有效查询
+     * @return 状态增量：操作类型、参数、检索计划、缺失项、追问标记或错误信息
      */
     @Override
     public Map<String, Object> apply(WorkflowState state) {
@@ -66,6 +81,10 @@ public class TaskResolveNode implements NodeAction<WorkflowState> {
         Allocation allocation = contextAssembler.allocate(ContextScene.TASK_RESOLVE, List.of(
                 ContextBlock.single(BlockType.SYSTEM, systemPrompt),
                 ContextBlock.single(BlockType.QUERY, "用户请求：\n" + state.effectiveQuery())));
+        if (allocation.failed()) {
+            log.warn("[task-resolve] context budget failed: {}", allocation.errorMessage());
+            return error(allocation.errorMessage());
+        }
         systemPrompt = allocation.content(BlockType.SYSTEM);
         String userPrompt = allocation.content(BlockType.QUERY);
         log.info("[task-resolve] start, queryLength={}, model={}", state.effectiveQuery().length(),

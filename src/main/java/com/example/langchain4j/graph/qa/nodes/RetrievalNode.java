@@ -28,21 +28,37 @@ import java.util.Set;
 /**
  * 完整检索节点：只由证据路由按需升级进入，负责多子查询召回与证据重评。
  *
+ * 处理流程：
+ * 1. 判断本次是普通完整检索，还是质检失败后的纠错重查；
+ * 2. 确定查询集合（主查询 + 子查询，或改写后的单查询）与 topK；
+ * 3. 按每查询预算和总预算分别召回，合并成检索上下文；
+ * 4. 用 EvidenceAssessor 做结构化评估，写入证据、深度、是否不完整和根因。
+ *
  * 按计划检索时遍历 IntentPlanNode 产出的主查询和子查询，分别召回后合并上下文；
  * 质检发现回答与资料矛盾时，根据失败原因改写查询后替换上下文。完整检索最多执行一次，
  * 检索后立即用 {@link EvidenceAssessor} 做结构化评估，路由据此生成或转人工。
+ *
+ * 出参：CONTEXT 检索上下文、RETRIEVAL_EVIDENCE 证据评估、RETRIEVAL_DEPTH 检索深度、
+ * CONTEXT_INCOMPLETE 是否不完整、ROOT_CAUSE 根因。
  */
 @Slf4j
 @Component
 public class RetrievalNode implements NodeAction<WorkflowState> {
 
+    /** 向量检索服务：负责稠密+稀疏混合召回。 */
     private final VectorSearchService vectorSearchService;
+    /** 模型调用入口，仅在纠错重查时用来改写查询。 */
     private final LlmGateway llmGateway;
+    /** 提示词模板：DB 配置优先，缺失时回退代码默认值。 */
     private final PromptTemplateService promptTemplateService;
+    /** 证据评估器：检索后判断资料是否足够支撑回答。 */
     private final EvidenceAssessor evidenceAssessor;
+    /** 全局配置：topK、上下文预算、复合问题预算等。 */
     private final AgentProperties properties;
+    /** 上下文预算装配器：纠错重查输入超预算时回退原查询。 */
     private final ContextAssembler contextAssembler;
 
+    /** 注入检索、模型、模板、证据评估、配置和上下文预算。 */
     public RetrievalNode(VectorSearchService vectorSearchService, LlmGateway llmGateway,
                          PromptTemplateService promptTemplateService,
                          EvidenceAssessor evidenceAssessor,
@@ -56,6 +72,14 @@ public class RetrievalNode implements NodeAction<WorkflowState> {
         this.contextAssembler = contextAssembler;
     }
 
+    /**
+     * 能力：执行一次完整检索或纠错重查，返回检索上下文和证据评估。
+     *
+     * 检索失败不抛异常：召回为空时保留空上下文，由证据评估和路由决定转人工。
+     *
+     * @param state 图状态，读取有效查询、查询计划、风险和质检失败原因
+     * @return CONTEXT、RETRIEVAL_EVIDENCE、RETRIEVAL_DEPTH、CONTEXT_INCOMPLETE、ROOT_CAUSE
+     */
     @Override
     public Map<String, Object> apply(WorkflowState state) {
         long start = System.currentTimeMillis();
@@ -164,6 +188,7 @@ public class RetrievalNode implements NodeAction<WorkflowState> {
         return Math.max(1, budget);
     }
 
+    /** 能力：判断本次是否只检索当前用户私有知识库。 */
     private boolean privateOnly(WorkflowState state) {
         return ChatOptions.VISIBILITY_PRIVATE.equals(state.visibility());
     }
@@ -178,6 +203,12 @@ public class RetrievalNode implements NodeAction<WorkflowState> {
                         "原查询：\n" + state.effectiveQuery(),
                         "质检失败原因：\n" + (state.validation().reason() == null
                                 ? "" : state.validation().reason())))));
+        // 纠错重查只是优化项，超预算时退回原查询，不影响主链路
+        if (allocation.failed()) {
+            log.warn("[requery] context budget failed, fallback to original query: {}",
+                    allocation.errorMessage());
+            return state.effectiveQuery();
+        }
         String userPrompt = allocation.content(BlockType.QUERY);
         try {
             String refined = llmGateway.generate(LlmRequest.of(state.model(),
@@ -195,6 +226,7 @@ public class RetrievalNode implements NodeAction<WorkflowState> {
         return state.effectiveQuery();
     }
 
+    /** 能力：清洗模型输出，去掉控制字符和首尾空白。 */
     private String clean(String text) {
         return text == null ? "" : text.replaceAll("[\\p{Cntrl}]", " ").trim();
     }

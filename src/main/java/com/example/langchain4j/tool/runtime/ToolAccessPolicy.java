@@ -14,7 +14,9 @@ import org.springframework.stereotype.Component;
 @Component
 public class ToolAccessPolicy {
 
+    /** 工具注册表：按名称取启动期固化的定义，避免执行期策略漂移。 */
     private final ToolRegistry toolRegistry;
+    /** 全局配置：写工具总开关等。 */
     private final AgentProperties properties;
 
     public ToolAccessPolicy(ToolRegistry toolRegistry, AgentProperties properties) {

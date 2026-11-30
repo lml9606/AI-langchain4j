@@ -24,14 +24,24 @@ import static com.example.langchain4j.common.constant.QueryLimits.MAX_ROW_LIMIT;
 /**
  * 第二段只读节点：先查报名，再用报名单号查询关联额度。
  *
+ * 处理流程：
+ * 1. 读取第一段写入的来源主键（报名单号）；
+ * 2. 用 userId + enrollmentNo 双重过滤查询额度；
+ * 3. 把第二段轨迹、证据和业务明细追加到已有结果；
+ * 4. 证据和轨迹按配置截断，避免状态体积放大。
+ *
  * 只在 withQuotas=true、第一段报名已命中的情况下进入；查询直接调用领域 Service，
  * 并以 user_id 和 enrollment_no 双重过滤，避免跨用户读取额度。
+ *
+ * 出参：TASK_TRACE、TASK_EVIDENCE、TASK_DATA、ERROR。
  */
 @Slf4j
 @Component
 public class TaskQuotaReadNode implements NodeAction<WorkflowState> {
 
+    /** 额度领域服务：按报名单号查询，内部同时按 userId 隔离。 */
     private final QuotaService quotaService;
+    /** 全局配置：证据/轨迹上限、默认条数等。 */
     private final AgentProperties properties;
 
     /** 注入额度领域服务和证据/轨迹上限配置。 */

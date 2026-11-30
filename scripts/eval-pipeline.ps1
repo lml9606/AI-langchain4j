@@ -12,10 +12,14 @@
 param(
     [ValidateSet('smoke', 'full')]
     [string]$Suite = 'smoke',
+    [ValidateSet('retrieval', 'holdout', 'holdout-round2', 'holdout-round3')]
+    [string]$CaseSet = 'retrieval',
     [string]$BaseUrl = 'http://localhost:8081',
     [switch]$AutoStart,
     [int]$HealthTimeoutSec = 180,
-    [string]$JavaHome = ''
+    [string]$JavaHome = '',
+    [double]$MinPassRate = 0,
+    [double]$MinAvgCoverage = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -61,6 +65,22 @@ function Wait-AppReady {
 
 $app = $null
 $exitCode = 1
+$caseFile = switch ($CaseSet) {
+    'holdout' { 'eval/golden-holdout.jsonl' }
+    'holdout-round2' { 'eval/golden-holdout-round2.jsonl' }
+    'holdout-round3' { 'eval/golden-holdout-round3.jsonl' }
+    default { 'eval/golden-retrieval.jsonl' }
+}
+
+# Holdout 代表用户 95% 目标；未显式传参时不能被通用 80% 门禁误判为通过。
+if ($CaseSet -like 'holdout*') {
+    if ($MinPassRate -le 0) {
+        $MinPassRate = 0.95
+    }
+    if ($MinAvgCoverage -le 0) {
+        $MinAvgCoverage = 0.95
+    }
+}
 try {
     if ($AutoStart) {
         $logDir = Join-Path $repoRoot 'target\eval'
@@ -73,8 +93,21 @@ try {
         Wait-AppReady -Url $BaseUrl -TimeoutSec $HealthTimeoutSec
     }
 
-    & $mvn -B '-Dtest=RetrievalEvalPipelineTest' '-Deval.enabled=true' `
-        "-Deval.suite=$Suite" "-Deval.baseUrl=$BaseUrl" test
+    $evalArgs = @(
+        '-B',
+        '-Dtest=RetrievalEvalPipelineTest',
+        '-Deval.enabled=true',
+        "-Deval.suite=$Suite",
+        "-Deval.caseFile=$caseFile",
+        "-Deval.baseUrl=$BaseUrl"
+    )
+    if ($MinPassRate -gt 0) {
+        $evalArgs += "-Deval.minPassRate=$MinPassRate"
+    }
+    if ($MinAvgCoverage -gt 0) {
+        $evalArgs += "-Deval.minAvgCoverage=$MinAvgCoverage"
+    }
+    & $mvn @evalArgs test
     $exitCode = $LASTEXITCODE
 } finally {
     # 只停自己启动的进程树，不碰机器上已有的应用实例

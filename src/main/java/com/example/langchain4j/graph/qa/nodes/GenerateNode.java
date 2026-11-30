@@ -34,22 +34,38 @@ import java.util.Map;
 /**
  * 主生成节点：按意图选择 prompt，结合检索上下文与多轮历史生成回答。
  *
+ * 处理流程：
+ * 1. 按意图选基础 system prompt，再拼入摘要、长期记忆和回答长度约束；
+ * 2. 组装本轮问题块（重试修正指令 + 用户需求 + 资料不足声明）；
+ * 3. 交给 ContextAssembler 统一分配预算，拿到各块实际可用的内容；
+ * 4. 按分配结果渲染 messages：system → 历史原文 → 本轮问题；
+ * 5. 调模型生成，过输出敏感词审核，写入 result 和 tokenUsage。
+ *
  * 多轮上下文分三部分：指代消解由服务层 QueryRewriter 在入图前完成，节点使用改写后的
  * 有效查询；当前话题段最近 N 轮原文以消息角色注入 messages，模型可以直接引用前文；
  * 窗口外要点由当前话题段摘要拼入 system prompt。
  *
- * 防御策略：LLM 异常（超时/重试耗尽/熔断）→ 标记 error，由路由转兜底节点，
- * 保证图永远有输出，绝不向上裸抛异常。
+ * 防御策略：LLM 异常（超时/重试耗尽/熔断）和上下文超预算都只标记 error，
+ * 由路由转兜底节点，保证图永远有输出，绝不向上裸抛异常。
+ *
+ * 由 AgentGraphBuilder 挂在 generate 节点，出参是状态增量：
+ * RESULT（回答）、TOKEN_USAGE（用量）、ERROR（失败原因，空表示成功）。
  */
 @Slf4j
 @Component
 public class GenerateNode implements NodeAction<WorkflowState> {
 
+    /** 模型调用入口：负责重试、熔断、限流和 token 统计。 */
     private final LlmGateway llmGateway;
+    /** 输出侧敏感词门禁：命中后整段替换为拒答文案，不透出命中词。 */
     private final OutputGuardService outputGuardService;
+    /** 提示词模板：DB 配置优先，缺失时回退代码默认值。 */
     private final PromptTemplateService promptTemplateService;
+    /** 输出预算：按意图/复杂度/回答模式决定字数和 token 上限。 */
     private final AnswerBudgetResolver answerBudgetResolver;
+    /** 上下文预算装配器：决定各块实际能用多少 token。 */
     private final ContextAssembler contextAssembler;
+    /** 全局配置：当前只用到 question-last 布局开关。 */
     private final AgentProperties properties;
 
     /** 注入 LLM、输出安全审核、提示词服务与上下文装配器。 */
@@ -65,7 +81,12 @@ public class GenerateNode implements NodeAction<WorkflowState> {
         this.properties = properties;
     }
 
-    /** 按意图组装 Prompt、调用模型生成回答，并执行输出安全审核。 */
+    /**
+     * 能力：生成一次回答，并保证任何失败都转成状态里的 error 而不是抛异常。
+     *
+     * @param state 图状态，读取意图、有效查询、检索上下文、历史、摘要、记忆
+     * @return 状态增量：RESULT 回答文本、TOKEN_USAGE 用量、ERROR 失败原因
+     */
     @Override
     public Map<String, Object> apply(WorkflowState state) {
         // 步骤1：按意图选基础 system prompt（代码生成 / 知识问答两套模板）
@@ -101,6 +122,13 @@ public class GenerateNode implements NodeAction<WorkflowState> {
                 ContextBlock.of(BlockType.QUERY, queryParts),
                 ContextBlock.of(BlockType.HISTORY, historyEntries.stream()
                         .map(item -> item.get("content")).toList())));
+        // 步骤7.5：强制块就超预算时不再调用模型，直接标记错误交给兜底节点
+        if (allocation.failed()) {
+            log.warn("[generate] context budget failed: {}", allocation.errorMessage());
+            Map<String, Object> failed = new HashMap<>();
+            failed.put(WorkflowState.ERROR, allocation.errorMessage());
+            return failed;
+        }
         // 步骤8：按分配结果组装消息，历史条数对齐原始列表的尾部
         List<ChatMessage> messages = renderMessages(allocation, historyEntries);
 

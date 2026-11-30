@@ -36,12 +36,19 @@ import java.util.concurrent.Callable;
 @Service
 public class ToolExecutor {
 
+    /** 工具注册表：提供实现和启动期固化的定义，避免执行期策略漂移。 */
     private final ToolRegistry registry;
+    /** 权限策略：按角色和工具定义判断是否允许调用。 */
     private final ToolAccessPolicy accessPolicy;
+    /** 工具隔离线程池：慢工具不占用图线程，队列满直接拒绝。 */
     private final ThreadPoolTaskExecutor executor;
+    /** 全局配置：工具默认超时、默认限流等。 */
     private final AgentProperties properties;
+    /** 限流器：按“用户 + 工具”维度控制调用尝试次数。 */
     private final RateLimiter rateLimiter;
+    /** 写执行模板：幂等闸门、台账记录和写工具契约都在这里复用。 */
     private final WriteExecutionTemplate writeExecutionTemplate;
+    /** 执行记录器：统一写指标和日志，所有失败分支都经过它。 */
     private final ToolExecutionRecorder recorder;
 
     public ToolExecutor(ToolRegistry registry,

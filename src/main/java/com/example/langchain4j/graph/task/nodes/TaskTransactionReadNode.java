@@ -24,14 +24,24 @@ import static com.example.langchain4j.common.constant.QueryLimits.MAX_ROW_LIMIT;
 /**
  * 第二段只读节点：用报名或额度查询命中的主键直接查询关联交易流水。
  *
+ * 处理流程：
+ * 1. 读取第一段写入的来源类型和主键；
+ * 2. 按来源类型选择 quotaId 或 enrollmentId 直查交易服务；
+ * 3. 把第二段轨迹和证据追加到已有结果；
+ * 4. 证据和轨迹按配置截断，避免状态体积放大。
+ *
  * 只在 withTransactions=true 且第一段已命中的情况下进入；
  * 查询直接调用领域 Service，不再经过 AgentTool 和工具线程池。
+ *
+ * 出参：TASK_TRACE、TASK_EVIDENCE、TASK_DATA、ERROR。
  */
 @Slf4j
 @Component
 public class TaskTransactionReadNode implements NodeAction<WorkflowState> {
 
+    /** 交易流水领域服务：按额度或报名主键查询。 */
     private final QuotaTransactionService transactionService;
+    /** 全局配置：证据/轨迹上限、默认条数等。 */
     private final AgentProperties properties;
 
     /** 注入交易流水领域服务和证据/轨迹上限配置。 */

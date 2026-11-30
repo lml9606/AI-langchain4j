@@ -25,21 +25,34 @@ import java.util.Map;
 /**
  * 意图与检索规划节点：一次结构化 LLM 调用同时完成意图分类和知识问答检索计划。
  *
+ * 处理流程：
+ * 1. 用“原句 + 改写句”双视图作为输入，保留并列结构的同时补全指代；
+ * 2. 让模型一次输出意图、主查询、子查询、复杂度和风险；
+ * 3. 校验并归一化各字段，子查询数量按配置上限截断；
+ * 4. 解析失败或超预算时降级为“知识问答 + 单查询 + 低风险”。
+ *
  * 意图、主查询、子查询、复杂度和风险一次产出，减少模型往返；不再用问题长度或关键词
  * 规则判断是否跳过分解，所有查询走同一套语义规划。模型只输出计划，不输出置信度；
  * 检索是否充分由后续证据评估器判断。
  *
  * 防御策略：LLM 失败、解析失败、空计划都降级为“知识问答 + 单查询 + 低风险”，不阻断主链路。
+ *
+ * 出参：INTENT 意图、INTENT_REASON 判定理由、QUERY_PLAN 检索计划、SUB_QUERIES 子查询。
  */
 @Slf4j
 @Component
 public class IntentPlanNode implements NodeAction<WorkflowState> {
 
+    /** 模型调用入口：负责重试、熔断、限流和 token 统计。 */
     private final LlmGateway llmGateway;
+    /** 提示词模板：DB 配置优先，缺失时回退代码默认值。 */
     private final PromptTemplateService promptTemplateService;
+    /** 全局配置：子查询上限等。 */
     private final AgentProperties properties;
+    /** 上下文预算装配器：规划输入超预算时降级为单查询计划。 */
     private final ContextAssembler contextAssembler;
 
+    /** 注入模型、模板、配置和上下文预算。 */
     public IntentPlanNode(LlmGateway llmGateway, PromptTemplateService promptTemplateService,
                           AgentProperties properties, ContextAssembler contextAssembler) {
         this.llmGateway = llmGateway;
@@ -48,6 +61,12 @@ public class IntentPlanNode implements NodeAction<WorkflowState> {
         this.contextAssembler = contextAssembler;
     }
 
+    /**
+     * 能力：产出一次检索计划，任何失败都降级而不是抛出。
+     *
+     * @param state 图状态，读取原始查询与改写后的有效查询
+     * @return INTENT、INTENT_REASON、QUERY_PLAN、SUB_QUERIES
+     */
     @Override
     public Map<String, Object> apply(WorkflowState state) {
         String effectiveQuery = state.effectiveQuery();
@@ -63,6 +82,11 @@ public class IntentPlanNode implements NodeAction<WorkflowState> {
             Allocation allocation = contextAssembler.allocate(ContextScene.INTENT_PLAN, List.of(
                     ContextBlock.single(BlockType.SYSTEM, systemPrompt),
                     ContextBlock.single(BlockType.QUERY, buildUserPrompt(state, effectiveQuery))));
+            // 强制块超预算时降级为单查询计划，保持主链路可继续
+            if (allocation.failed()) {
+                log.warn("[intent-plan] context budget failed: {}", allocation.errorMessage());
+                return degradedPlan(state, allocation.errorMessage());
+            }
             JsonNode node = llmGateway.generateJson(LlmRequest.of(state.model(),
                     allocation.content(BlockType.SYSTEM),
                     allocation.content(BlockType.QUERY)).scene("intent-plan"));
@@ -125,6 +149,7 @@ public class IntentPlanNode implements NodeAction<WorkflowState> {
         return updates;
     }
 
+    /** 能力：读取模型给出的子查询列表，过滤空值、去重并按上限截断。 */
     private List<String> readSubQueries(JsonNode node, String primaryQuery, int maxSubQueries) {
         List<String> result = new ArrayList<>();
         JsonNode array = node.path("subQueries");
@@ -145,6 +170,7 @@ public class IntentPlanNode implements NodeAction<WorkflowState> {
         return result;
     }
 
+    /** 能力：主查询兜底：模型给空时退回有效查询。 */
     private String retrievalQuery(String candidate, String fallback) {
         String cleaned = clean(candidate);
         if (cleaned.isBlank()) {
@@ -157,6 +183,7 @@ public class IntentPlanNode implements NodeAction<WorkflowState> {
         return cleaned.length() > maxLength ? cleaned.substring(0, maxLength) : cleaned;
     }
 
+    /** 能力：归一化复杂度；未知值按子查询数量推断。 */
     private String normalizeComplexity(String value, int subQueryCount) {
         String normalized = value == null ? "" : value.trim().toLowerCase();
         if ("compound".equals(normalized) || "simple".equals(normalized)) {
@@ -165,6 +192,7 @@ public class IntentPlanNode implements NodeAction<WorkflowState> {
         return subQueryCount > 1 ? "compound" : "simple";
     }
 
+    /** 能力：归一化风险等级，未知值按低风险处理。 */
     private String normalizeRisk(String value) {
         String normalized = value == null ? "" : value.trim().toLowerCase();
         return switch (normalized) {
@@ -173,6 +201,7 @@ public class IntentPlanNode implements NodeAction<WorkflowState> {
         };
     }
 
+    /** 能力：清洗模型输出，去掉控制字符和首尾空白。 */
     private String clean(String text) {
         return text == null ? "" : text.replaceAll("[\\p{Cntrl}]", " ").trim();
     }

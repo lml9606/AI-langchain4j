@@ -20,6 +20,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class LlmGateway {
 
+    /** 实际调用器：负责重试、超时、模型级限流、熔断和线程隔离。 */
     private final LlmInvoker llmInvoker;
 
     public LlmGateway(LlmInvoker llmInvoker) {

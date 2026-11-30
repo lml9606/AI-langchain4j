@@ -1,0 +1,20 @@
+{"id":"r2-string-immutable","category":"java-basic","query":"String 为什么被设计成不可变对象？","expectedKeywords":["不可变","常量池","线程安全"],"topK":5}
+{"id":"r2-generics-erasure","category":"java-basic","query":"Java 泛型在编译后为什么看不到具体类型参数？","expectedKeywords":["类型擦除","编译","运行"],"topK":5}
+{"id":"r2-bigdecimal-precision","category":"java-basic","query":"BigDecimal 为什么能避免普通浮点数的精度问题？","expectedKeywords":["精确","String","equals"],"topK":5}
+{"id":"r2-class-loading-stages","category":"jvm","query":"Java 类加载过程通常分为哪几个阶段？","expectedKeywords":["加载","验证","准备"],"topK":5}
+{"id":"r2-cas-aba","category":"java-concurrent","query":"CAS 的 ABA 问题是什么，通常怎样解决？","expectedKeywords":["ABA","版本号","AtomicStampedReference"],"topK":5}
+{"id":"r2-thread-interrupt","category":"java-concurrent","query":"调用 Java 线程的 interrupt 后为什么线程不一定立刻停止？","expectedKeywords":["中断标志","InterruptedException","停止"],"topK":5}
+{"id":"r2-sync-helpers","category":"java-concurrent","query":"CountDownLatch 和 CyclicBarrier 在等待方式与复用能力上有什么区别？","expectedKeywords":["等待","栅栏","复用"],"topK":5}
+{"id":"r2-ioc-aop-purpose","category":"spring","query":"Spring 的 IOC 和 AOP 分别解决什么问题？","expectedKeywords":["控制反转","切面","动态代理"],"topK":5}
+{"id":"r2-auto-configuration","category":"spring","query":"Spring Boot 自动装配依赖哪些核心机制？","expectedKeywords":["@EnableAutoConfiguration","spring.factories","条件注解"],"topK":5}
+{"id":"r2-mvc-dispatch-flow","category":"spring","query":"一个请求进入 Spring MVC 后会经过哪些关键组件？","expectedKeywords":["DispatcherServlet","HandlerMapping","ViewResolver"],"topK":5}
+{"id":"r2-b-plus-tree","category":"mysql","query":"MySQL 索引为什么优先选择 B+ 树而不是普通二叉树？","expectedKeywords":["磁盘 IO","叶子节点","范围查询"],"topK":5}
+{"id":"r2-mvcc-repeatable-read","category":"mysql","query":"MySQL 的 MVCC 是怎样支持可重复读的？","expectedKeywords":["ReadView","undo log","版本链"],"topK":5}
+{"id":"r2-redis-persistence","category":"redis","query":"Redis 的 RDB 和 AOF 两种持久化方式各有什么特点？","expectedKeywords":["快照","日志","重写"],"topK":5}
+{"id":"r2-redis-eviction","category":"redis","query":"Redis 内存达到上限后如何选择淘汰数据？","expectedKeywords":["LRU","LFU","淘汰"],"topK":5}
+{"id":"r2-rag-chunking","category":"ai-app","query":"RAG 的文本切块为什么不能只按固定长度机械切分？","expectedKeywords":["语义","重叠","元数据"],"topK":5}
+{"id":"r2-rag-evaluation","category":"ai-app","query":"评估 RAG 应用质量时通常要看哪些指标？","expectedKeywords":["召回率","准确率","忠实"],"topK":5}
+{"id":"r2-consumer-idempotency","category":"distributed","query":"消息消费者做幂等处理时常用哪些设计手段？","expectedKeywords":["唯一键","去重","状态机"],"topK":5}
+{"id":"r2-rate-limit-algorithms","category":"distributed","query":"令牌桶和漏桶限流算法的主要区别在哪里？","expectedKeywords":["令牌桶","漏桶","突发"],"topK":5}
+{"id":"r2-https-encryption","category":"network","query":"HTTPS 为什么同时使用非对称加密和对称加密？","expectedKeywords":["非对称","对称","证书"],"topK":5}
+{"id":"r2-cpu-troubleshooting","category":"linux","query":"线上 Java 服务 CPU 使用率突然升高时应该怎样排查？","expectedKeywords":["top","线程","jstack"],"topK":5}

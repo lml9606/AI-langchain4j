@@ -34,11 +34,17 @@ import java.util.List;
 @Component
 public class LlmInvoker {
 
+    /** 模型注册表：模型名 → ChatModel，按请求路由。 */
     private final ModelRegistry modelRegistry;
+    /** LLM 专用线程池：与图线程隔离，避免互相等待。 */
     private final Executor llmExecutor;
+    /** 限流器：按模型维度控制调用速率。 */
     private final RateLimiter rateLimiter;
+    /** 熔断器：按模型维护失败计数，避免单模型故障拖垮全部调用。 */
     private final LlmCircuitBreaker circuitBreaker;
+    /** 全局配置：重试次数、默认输出上限、退避时间等。 */
     private final AgentProperties properties;
+    /** 指标：记录调用耗时、成功率和 token 用量。 */
     private final AgentMetrics metrics;
 
     public LlmInvoker(ModelRegistry modelRegistry,

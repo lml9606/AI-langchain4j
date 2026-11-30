@@ -3,6 +3,7 @@
   "avgCoverage": 1.0,
   "caseCount": 25,
   "suite": "full",
+  "caseFile": "eval/golden-retrieval.jsonl",
   "createdAt": "2026-11-26T22:33:46.343",
   "commit": "cfded224dbc7ef50a87f9c2de11858b88ffd29e4"
 }

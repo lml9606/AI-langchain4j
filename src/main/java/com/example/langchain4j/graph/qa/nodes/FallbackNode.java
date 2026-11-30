@@ -11,11 +11,19 @@ import java.util.Map;
 
 /**
  * 兜底节点：所有异常路径的最终出口，输出固定降级答案，保证图永远有输出。
+ *
+ * 处理流程：
+ * 1. 记录进入兜底的原因（错误信息 + 当前意图），便于排查；
+ * 2. 返回固定降级答案，并保留原始错误信息；
+ * 3. 写入 FALLBACK 标记，服务层据此区分正常回答和降级回答。
+ *
+ * 出参：RESULT 降级文案、FALLBACK=true、ERROR 原始错误。
  */
 @Slf4j
 @Component
 public class FallbackNode implements NodeAction<WorkflowState> {
 
+    /** 提示词模板：DB 配置优先，缺失时回退代码默认值。 */
     private final PromptTemplateService promptTemplateService;
 
     /** 注入提示词服务。 */
@@ -23,7 +31,12 @@ public class FallbackNode implements NodeAction<WorkflowState> {
         this.promptTemplateService = promptTemplateService;
     }
 
-    /** 兜底节点：记录进入原因并返回固定降级答案，保证图始终有输出。 */
+    /**
+     * 能力：在不做任何外部调用的前提下返回可读的降级答案。
+     *
+     * @param state 图状态，读取 error 和 intent 用于日志
+     * @return RESULT、FALLBACK、ERROR
+     */
     @Override
     public Map<String, Object> apply(WorkflowState state) {
         // 步骤1：记录进入兜底的原因（错误信息 + 当前意图），便于问题排查

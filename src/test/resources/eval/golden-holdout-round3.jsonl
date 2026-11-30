@@ -1,0 +1,20 @@
+{"id":"r3-string-plus-loop","category":"java-basic","query":"循环里用加号拼接字符串为什么会越来越慢？","expectedKeywords":["StringBuilder","循环","O(n²)"],"topK":5}
+{"id":"r3-hashmap-treeify","category":"java-collection","query":"HashMap 的单桶链表在什么条件下转红黑树，为什么不一开始就树化？","expectedKeywords":["链表","红黑树","64"],"topK":5}
+{"id":"r3-finally-skip","category":"java-exception","query":"Java 的 finally 代码块有哪些情况下不会执行？","expectedKeywords":["System.exit()","JVM 崩溃","守护线程"],"topK":5}
+{"id":"r3-rejection-policy","category":"java-concurrent","query":"线程池队列和最大线程都满以后，常见拒绝策略有什么差异？","expectedKeywords":["AbortPolicy","CallerRunsPolicy","背压"],"topK":5}
+{"id":"r3-volatile-meaning","category":"java-concurrent","query":"volatile 为什么能保证可见性并禁止重排，却不能保证 i++ 原子？","expectedKeywords":["可见性","内存屏障","原子性"],"topK":5}
+{"id":"r3-chm-size","category":"java-concurrent","query":"JDK 8 的 ConcurrentHashMap 为什么用分散计数来维护 size？","expectedKeywords":["baseCount","CounterCell","CAS"],"topK":5}
+{"id":"r3-circular-dependency","category":"spring","query":"Spring 如何借助三级缓存解决 Bean 循环依赖？","expectedKeywords":["三级缓存","代理","构造器"],"topK":5}
+{"id":"r3-filter-interceptor-aop","category":"spring","query":"过滤器、拦截器和 AOP 在请求链路中的职责边界是什么？","expectedKeywords":["过滤器","拦截器","方法级"],"topK":5}
+{"id":"r3-mybatis-placeholder","category":"spring","query":"MyBatis 的井号占位符为什么比美元占位符更安全？","expectedKeywords":["预编译","SQL 注入","白名单"],"topK":5}
+{"id":"r3-index-invalidation","category":"mysql","query":"MySQL 联合索引在哪些常见写法下会失效？","expectedKeywords":["函数","隐式类型转换","最左前缀"],"topK":5}
+{"id":"r3-deep-page","category":"mysql","query":"MySQL 深分页除了游标分页还有哪些优化思路？","expectedKeywords":["延迟关联","游标分页","回表"],"topK":5}
+{"id":"r3-cache-consistency","category":"redis","query":"数据库和 Redis 缓存之间怎样做最终一致性更稳妥？","expectedKeywords":["先更新 DB 再删缓存","Canal","过期时间"],"topK":5}
+{"id":"r3-redis-cluster","category":"redis","query":"Redis Sentinel 和 Cluster 分别解决什么规模的问题？","expectedKeywords":["16384","哈希槽","哨兵"],"topK":5}
+{"id":"r3-function-calling","category":"ai-app","query":"Function Calling 中模型输出和应用层执行的责任如何划分？","expectedKeywords":["工具名","参数 JSON","白名单"],"topK":5}
+{"id":"r3-hallucination-guard","category":"ai-app","query":"生产环境怎样降低大模型幻觉，避免没有依据的回答？","expectedKeywords":["RAG","强制引用","拒答"],"topK":5}
+{"id":"r3-llm-call-guard","category":"ai-app","query":"调用大模型服务时为什么要同时设计超时、重试和熔断？","expectedKeywords":["超时","重试","熔断"],"topK":5}
+{"id":"r3-distributed-transaction","category":"distributed","query":"强一致和最终一致场景分别适合哪些分布式事务方案？","expectedKeywords":["TCC","SAGA","本地消息表"],"topK":5}
+{"id":"r3-snowflake","category":"distributed","query":"雪花算法生成分布式 ID 时最容易踩哪些坑？","expectedKeywords":["雪花算法","时钟回拨","workerId"],"topK":5}
+{"id":"r3-http2","category":"network","query":"HTTP/2 相比 HTTP/1.1 解决了哪些传输层之上的性能问题？","expectedKeywords":["多路复用","HPACK","QUIC"],"topK":5}
+{"id":"r3-heap-troubleshooting","category":"linux","query":"Java 进程内存持续上涨时怎样区分堆内和堆外问题？","expectedKeywords":["jmap","MAT","VmRSS"],"topK":5}

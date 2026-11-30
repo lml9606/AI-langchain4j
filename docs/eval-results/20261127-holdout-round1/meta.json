@@ -1,0 +1,37 @@
+{
+  "timestamp" : "2026-11-27T09:22:19.789609700",
+  "suite" : "full",
+  "caseFile" : "eval/golden-holdout.jsonl",
+  "caseCount" : 15,
+  "baseUrl" : "http://localhost:8082",
+  "model" : "rule-only",
+  "commit" : "4dd7555e7f068916f8b161c54806caa8b474b12c",
+  "passed" : true,
+  "stats" : {
+    "total" : 15,
+    "passed" : 14,
+    "errors" : 0,
+    "passRate" : 0.9333333333333333,
+    "avgCoverage" : 0.9777777777777777,
+    "p95LatencyMs" : 374
+  },
+  "baseline" : {
+    "passRate" : 1.0,
+    "avgCoverage" : 1.0,
+    "caseCount" : 25,
+    "suite" : "full",
+    "caseFile" : "eval/golden-retrieval.jsonl",
+    "createdAt" : "2026-11-26T22:33:46.343",
+    "commit" : "cfded224dbc7ef50a87f9c2de11858b88ffd29e4"
+  },
+  "regression" : {
+    "regressed" : false,
+    "detail" : "基线测评集=eval/golden-retrieval.jsonl，本次测评集=eval/golden-holdout.jsonl，跳过对比"
+  },
+  "thresholds" : {
+    "minAvgCoverage" : 0.7,
+    "minCoverage" : 0.67,
+    "minPassRate" : 0.8,
+    "maxRegression" : 0.05
+  }
+}

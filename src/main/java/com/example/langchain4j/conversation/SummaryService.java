@@ -173,6 +173,12 @@ public class SummaryService {
                 ContextBlock.single(BlockType.SUMMARY,
                         "已有摘要：\n" + (segment.getContent().isBlank() ? "（无）" : segment.getContent())),
                 ContextBlock.of(BlockType.HISTORY, messageSegments)));
+        // 超预算时本轮不摘要，不推进 covered_message_id，下一轮重新触发即可续跑
+        if (allocation.failed()) {
+            log.warn("[summary] context budget failed, skip this round: {}",
+                    allocation.errorMessage());
+            return "";
+        }
         String userPrompt = allocation.content(BlockType.SUMMARY)
                 + "\n\n新增对话：\n"
                 + String.join("\n", allocation.segments(BlockType.HISTORY));

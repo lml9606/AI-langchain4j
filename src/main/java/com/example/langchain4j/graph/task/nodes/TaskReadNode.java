@@ -26,16 +26,28 @@ import static com.example.langchain4j.common.constant.QueryLimits.MAX_ROW_LIMIT;
 /**
  * 固定只读节点：按 TaskResolveNode 选定的目标表直接调用领域 Service。
  *
+ * 处理流程：
+ * 1. 读取解析节点给出的目标表（报名 / 额度 / 交易）；
+ * 2. 直接调用对应领域服务，按 userId 做数据隔离；
+ * 3. 把结果转成统一轨迹、证据、业务明细和来源主键；
+ * 4. 查询失败保留失败轨迹，查询无数据不算异常。
+ *
  * 这些是内部固定查询，模型不能选择工具，因此不再经过 AgentTool 和工具执行器。
  * 节点仍保留轨迹、证据和来源主键，供回答节点引用和两段式查询使用。
+ *
+ * 出参：TASK_TRACE、TASK_EVIDENCE、TASK_DATA、TASK_SOURCE_TYPE、TASK_SOURCE_ID、ERROR。
  */
 @Slf4j
 @Component
 public class TaskReadNode implements NodeAction<WorkflowState> {
 
+    /** 报名领域服务：按单号或最近记录查询报名。 */
     private final EnrollmentService enrollmentService;
+    /** 额度领域服务：按报名单号查询关联额度。 */
     private final QuotaService quotaService;
+    /** 交易流水领域服务：按额度或报名主键查询流水。 */
     private final QuotaTransactionService transactionService;
+    /** 全局配置：证据/轨迹上限、默认条数等。 */
     private final AgentProperties properties;
 
     /** 注入三个只读领域服务和图配置；节点不直接访问 Mapper。 */

@@ -1,0 +1,9 @@
+{
+  "passRate" : 1.0,
+  "avgCoverage" : 1.0,
+  "caseCount" : 15,
+  "suite" : "full",
+  "caseFile" : "eval/golden-holdout.jsonl",
+  "createdAt" : "2026-11-27T17:26:00.459561400",
+  "commit" : "unknown"
+}

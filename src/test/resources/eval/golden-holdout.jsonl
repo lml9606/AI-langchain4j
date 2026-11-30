@@ -1,0 +1,15 @@
+{"id":"hashmap-resize-relocation","category":"java-collection","query":"HashMap 扩容时元素如何重新定位？","expectedKeywords":["扩容","hash & 16","旧容量"],"topK":5}
+{"id":"string-intern-jdk7","category":"java-basic","query":"String.intern() 和字符串常量池在 JDK 7 有什么变化？","expectedKeywords":["常量池","堆","intern"],"topK":5}
+{"id":"jvm-object-tlab-escape","category":"jvm","query":"Java 对象创建过程中 TLAB 和逃逸分析有什么作用？","expectedKeywords":["TLAB","逃逸分析","栈上分配"],"topK":5}
+{"id":"g1-region-pause","category":"jvm","query":"G1 收集器为什么适合大堆内存？","expectedKeywords":["Region","Mixed GC","停顿"],"topK":5}
+{"id":"try-with-resources","category":"java-exception","query":"try-with-resources 的底层原理是什么？","expectedKeywords":["AutoCloseable","逆序","抑制"],"topK":5}
+{"id":"reflection-performance","category":"java-basic","query":"Java 反射为什么慢，如何优化？","expectedKeywords":["方法查找","缓存 Method","MethodHandle"],"topK":5}
+{"id":"stream-lazy-terminal","category":"java-basic","query":"Java Stream 的中间操作和终止操作有什么区别？","expectedKeywords":["惰性","终止操作","collect"],"topK":5}
+{"id":"java-value-passing","category":"java-basic","query":"Java 是值传递还是引用传递？","expectedKeywords":["值传递","引用","swap"],"topK":5}
+{"id":"deep-copy-methods","category":"java-basic","query":"Java 深拷贝有哪些实现方式？","expectedKeywords":["序列化","Cloneable","引用"],"topK":5}
+{"id":"reference-types","category":"jvm","query":"强引用、软引用、弱引用和虚引用有什么区别？","expectedKeywords":["SoftReference","WeakReference","PhantomReference"],"topK":5}
+{"id":"threadlocal-leak","category":"java-concurrent","query":"ThreadLocal 为什么可能造成内存泄漏？","expectedKeywords":["弱引用","ThreadLocalMap","remove"],"topK":5}
+{"id":"deadlock-four-conditions","category":"java-concurrent","query":"形成死锁的四个必要条件是什么？","expectedKeywords":["互斥","持有并等待","循环等待"],"topK":5}
+{"id":"completablefuture-allof","category":"java-concurrent","query":"CompletableFuture 的 allOf 有什么使用注意点？","expectedKeywords":["allOf","超时","结果"],"topK":5}
+{"id":"spring-jdk-cglib-proxy","category":"spring","query":"JDK 动态代理和 CGLIB 有什么区别？","expectedKeywords":["接口","子类","final"],"topK":5}
+{"id":"mysql-three-logs","category":"mysql","query":"MySQL 的 redo log、undo log 和 binlog 各有什么作用？","expectedKeywords":["redo log","undo log","binlog"],"topK":5}

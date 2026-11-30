@@ -28,9 +28,12 @@ import java.util.regex.Pattern;
 @Slf4j
 public class ToolRegistry {
 
+    /** 工具名规范：小写下划线，最长 64 字符，避免模型输出和日志里出现歧义名称。 */
     private static final Pattern NAME_PATTERN = Pattern.compile("[a-z][a-z0-9_]{0,63}");
+    /** 单工具超时上限：超过这个值的定义视为配置错误，启动期直接拒绝。 */
     private static final int MAX_TIMEOUT_MS = 120_000;
 
+    /** 启动期固化的注册表：名称 → 实现 + 定义，运行期不再变动。 */
     private final Map<String, RegisteredTool> tools;
 
     public ToolRegistry(List<AgentTool> discovered) {

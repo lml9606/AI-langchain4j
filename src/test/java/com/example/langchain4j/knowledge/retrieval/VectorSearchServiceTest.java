@@ -72,6 +72,45 @@ class VectorSearchServiceTest {
                 doubleThat(score -> score > 0.03 && score < 0.04), anyLong());
     }
 
+    /** 技术标识符精确命中应越过 RRF 原始截断，让正确答案进入父章节装配所需的 topK。 */
+    @Test
+    void promotesTechnicalIdentifierBeforeTruncatingTopK() {
+        String query = "G1 收集器为什么适合大堆内存？";
+        when(embeddingService.embed(query)).thenReturn(new float[]{1.0f, 0.0f});
+        when(mapper.searchSimilar(any(float[].class), eq(10), eq(0.85), eq("user-1"), eq(false)))
+                .thenReturn(List.of(
+                        chunk(1L, "BIO/NIO 与堆内存"),
+                        chunk(2L, "Redis 为什么快"),
+                        chunk(3L, "G1 将堆划分为 Region，并使用 Mixed GC 控制停顿")));
+        when(sparseEmbeddingService.embed(query)).thenReturn("{1:1.0}/1048576");
+        when(mapper.searchSparse(anyString(), eq(10), eq(0.05), eq("user-1"), eq(false)))
+                .thenReturn(List.of(
+                        chunk(1L, "BIO/NIO 与堆内存"),
+                        chunk(2L, "Redis 为什么快")));
+
+        List<KnowledgeChunk> result = service.search(query, 2);
+
+        assertThat(result).extracting(KnowledgeChunk::getId).containsExactly(3L, 1L);
+        verify(metrics).recordRetrieval(eq(3), eq(2), eq(2),
+                doubleThat(score -> score > 0.03 && score < 0.04), anyLong());
+    }
+
+    /** 标识符必须完整匹配：查询 G1 时不能把 G10 当成同一技术词。 */
+    @Test
+    void doesNotTreatLongerIdentifierAsExactMatch() {
+        String query = "G1 的回收特点";
+        when(embeddingService.embed(query)).thenReturn(new float[]{1.0f, 0.0f});
+        when(mapper.searchSimilar(any(float[].class), eq(10), eq(0.85), eq("user-1"), eq(false)))
+                .thenReturn(List.of(chunk(1L, "G10 是另一个标识符"), chunk(2L, "G1 使用 Region")));
+        when(sparseEmbeddingService.embed(query)).thenReturn("{1:1.0}/1048576");
+        when(mapper.searchSparse(anyString(), eq(10), eq(0.05), eq("user-1"), eq(false)))
+                .thenReturn(List.of(chunk(1L, "G10 是另一个标识符"), chunk(2L, "G1 使用 Region")));
+
+        List<KnowledgeChunk> result = service.search(query, 2);
+
+        assertThat(result).extracting(KnowledgeChunk::getId).containsExactly(2L, 1L);
+    }
+
     /** 稠密通道故障时仍应返回稀疏结果，并把 dense=0 的降级事实写入指标。 */
     @Test
     void fallsBackToSparseWhenDenseFails() {

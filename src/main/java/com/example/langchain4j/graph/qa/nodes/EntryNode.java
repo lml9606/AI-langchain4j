@@ -11,23 +11,37 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 守卫节点：图入口的防御性校验。
+ * 守卫节点：图入口的防御性校验，保证进入后续节点前输入是干净且有界的。
+ *
+ * 处理流程：
  * 1. 空输入直接标记错误（走兜底），不进入 LLM；
- * 2. 长度截断 + 控制字符清理（基础 prompt 注入防护）；
- * 3. 初始化重试计数与证据链路状态；
- * 4. 种入默认子查询列表（IntentPlanNode 在知识问答意图下覆盖为规划结果）。
+ * 2. 剔除控制字符并去首尾空白，做基础 prompt 注入防护；
+ * 3. 超过长度上限直接截断，保护下游 token 开销；
+ * 4. 种入默认子查询并归零跨轮计数；IntentPlanNode 会在知识问答意图下覆盖为规划结果。
+ *
+ * 出参：QUERY 清洗后的输入、SUB_QUERIES 默认子查询、ERROR 空串；
+ * 空输入时 ERROR 非空，并带上 perTurnReset 的跨轮计数归零。
  */
 @Slf4j
 @Component
 public class EntryNode implements NodeAction<WorkflowState> {
 
+    /** 全局配置：输入长度上限等。 */
     private final AgentProperties properties;
 
+    /** 注入全局配置。 */
     public EntryNode(AgentProperties properties) {
         this.properties = properties;
     }
 
-    /** 入口节点：空输入兜底、控制字符清洗、超长截断与本轮状态初始化。 */
+    /**
+     * 能力：清洗并校验本轮输入，返回图后续节点使用的初始状态增量。
+     *
+     * 空输入不抛异常，写 error 让路由进入兜底。
+     *
+     * @param state 图状态，读取原始 query 和改写句
+     * @return QUERY、SUB_QUERIES、ERROR，以及跨轮计数归零
+     */
     @Override
     public Map<String, Object> apply(WorkflowState state) {
         // 步骤1：读取用户输入

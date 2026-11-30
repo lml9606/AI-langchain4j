@@ -36,6 +36,7 @@ import java.util.Set;
 @Component
 public class ReactToolNode implements NodeAction<WorkflowState> {
 
+    /** 单次观察最多保留的数据行数，防止工具结果撑爆状态和后续 prompt。 */
     private static final int MAX_DATA_ROWS = 100;
     private static final Set<String> FATAL_ERROR_CODES = Set.of(
             ToolErrorCode.UNKNOWN_TOOL.name(),
@@ -47,8 +48,11 @@ public class ReactToolNode implements NodeAction<WorkflowState> {
             ToolErrorCode.OVERLOADED.name(),
             ToolErrorCode.INTERRUPTED.name());
 
+    /** 工具执行器：权限、写契约、Schema、限流、超时都在这里统一收口。 */
     private final ToolExecutor toolExecutor;
+    /** ReAct 白名单：执行前再确认一次工具是否允许。 */
     private final ReactToolCatalog toolCatalog;
+    /** 全局配置：步数上限等。 */
     private final AgentProperties properties;
 
     /** 注入工具执行器、ReAct 白名单和步数配置；节点不保存跨请求状态。 */
