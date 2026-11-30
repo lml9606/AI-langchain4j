@@ -116,7 +116,7 @@ public class GenerateNode implements NodeAction<WorkflowState> {
         // 步骤6：历史必须在预算分配前保持原始顺序，装配器按“保留尾部”丢弃最旧消息
         List<Map<String, String>> historyEntries = usableHistory(state);
         // 步骤7：一次统一分配，取代各块各自截断
-        Allocation allocation = contextAssembler.allocate(ContextScene.GENERATE, List.of(
+        Allocation allocation = contextAssembler.allocate(sceneOf(state.intent()), List.of(
                 ContextBlock.of(BlockType.SYSTEM, systemParts),
                 ContextBlock.single(BlockType.RETRIEVAL, state.context()),
                 ContextBlock.of(BlockType.QUERY, queryParts),
@@ -279,6 +279,23 @@ public class GenerateNode implements NodeAction<WorkflowState> {
         }
         // 步骤3：其余（含默认意图）→ 知识问答模板
         return promptTemplateService.resolve("KNOWLEDGE_QA_SYSTEM", PromptTemplates.KNOWLEDGE_QA_SYSTEM);
+    }
+
+    /**
+     * 按意图选择生成场景：知识问答、代码生成、闲聊各自独立预算。
+     *
+     * 代码场景的输入重在上一轮原文（要改代码），历史保底更高；
+     * 闲聊不需要检索资料，给几千 token 就够；
+     * 未知意图按知识问答处理，避免落到最小预算导致本来能答的问题失败。
+     */
+    private ContextScene sceneOf(String intent) {
+        if (QaIntent.CODE_GENERATE.equals(intent)) {
+            return ContextScene.GENERATE_CODE;
+        }
+        if (QaIntent.CHITCHAT.equals(intent)) {
+            return ContextScene.CHITCHAT;
+        }
+        return ContextScene.GENERATE_KNOWLEDGE;
     }
 
 }

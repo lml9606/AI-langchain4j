@@ -19,11 +19,11 @@ class ContextAssemblerTest {
     /** 生成链路五块齐全：总量不超预算，各块都拿到内容。 */
     @Test
     void allocatesAllBlocksWithinBudget() {
-        ContextAssembler assembler = assembler(ContextScene.GENERATE, 32000,
+        ContextAssembler assembler = assembler(ContextScene.GENERATE_KNOWLEDGE, 32000,
                 Map.of(BlockType.RETRIEVAL, 3, BlockType.SUMMARY, 1, BlockType.MEMORY, 1),
                 Map.of(BlockType.RETRIEVAL, 6000, BlockType.SUMMARY, 800, BlockType.MEMORY, 400));
 
-        Allocation allocation = assembler.allocate(ContextScene.GENERATE, List.of(
+        Allocation allocation = assembler.allocate(ContextScene.GENERATE_KNOWLEDGE, List.of(
                 block(BlockType.SYSTEM, 1200),
                 block(BlockType.QUERY, 50),
                 block(BlockType.RETRIEVAL, 6000),
@@ -42,9 +42,9 @@ class ContextAssemblerTest {
     /** 强制块自身超出预算时返回失败结果，而不是抛异常或静默截断 system。 */
     @Test
     void returnsFailureWhenMandatoryBlocksExceedBudget() {
-        ContextAssembler assembler = assembler(ContextScene.GENERATE, 1000, Map.of(), Map.of());
+        ContextAssembler assembler = assembler(ContextScene.GENERATE_KNOWLEDGE, 1000, Map.of(), Map.of());
 
-        Allocation allocation = assembler.allocate(ContextScene.GENERATE, List.of(
+        Allocation allocation = assembler.allocate(ContextScene.GENERATE_KNOWLEDGE, List.of(
                 block(BlockType.SYSTEM, 2000)));
 
         assertThat(allocation.failed()).isTrue();
@@ -57,9 +57,9 @@ class ContextAssemblerTest {
     /** 强制块正好占满预算不算失败：只是没有额度留给可选块。 */
     @Test
     void allowsMandatoryBlocksExactlyFillingBudget() {
-        ContextAssembler assembler = assembler(ContextScene.GENERATE, 1000, Map.of(), Map.of());
+        ContextAssembler assembler = assembler(ContextScene.GENERATE_KNOWLEDGE, 1000, Map.of(), Map.of());
 
-        Allocation allocation = assembler.allocate(ContextScene.GENERATE, List.of(
+        Allocation allocation = assembler.allocate(ContextScene.GENERATE_KNOWLEDGE, List.of(
                 block(BlockType.SYSTEM, 900),
                 block(BlockType.QUERY, 100),
                 block(BlockType.RETRIEVAL, 500)));
@@ -72,12 +72,12 @@ class ContextAssemblerTest {
     /** 保底之和超预算时按固定顺序降级：记忆先被清空，摘要和检索保留。 */
     @Test
     void degradesMemoryBeforeOtherBlocks() {
-        ContextAssembler assembler = assembler(ContextScene.GENERATE, 5000, Map.of(),
+        ContextAssembler assembler = assembler(ContextScene.GENERATE_KNOWLEDGE, 5000, Map.of(),
                 Map.of(BlockType.RETRIEVAL, 3000,
                         BlockType.SUMMARY, 3000,
                         BlockType.MEMORY, 2000));
 
-        Allocation allocation = assembler.allocate(ContextScene.GENERATE, List.of(
+        Allocation allocation = assembler.allocate(ContextScene.GENERATE_KNOWLEDGE, List.of(
                 block(BlockType.SYSTEM, 100),
                 block(BlockType.RETRIEVAL, 3000),
                 block(BlockType.SUMMARY, 3000),
@@ -92,10 +92,10 @@ class ContextAssemblerTest {
     /** 权重高的块在预算富余时拿到更多内容。 */
     @Test
     void higherWeightGetsMoreBudget() {
-        ContextAssembler assembler = assembler(ContextScene.GENERATE, 1000,
+        ContextAssembler assembler = assembler(ContextScene.GENERATE_KNOWLEDGE, 1000,
                 Map.of(BlockType.RETRIEVAL, 3, BlockType.SUMMARY, 1), Map.of());
 
-        Allocation allocation = assembler.allocate(ContextScene.GENERATE, List.of(
+        Allocation allocation = assembler.allocate(ContextScene.GENERATE_KNOWLEDGE, List.of(
                 block(BlockType.SYSTEM, 100),
                 block(BlockType.RETRIEVAL, 1000),
                 block(BlockType.SUMMARY, 1000)));
@@ -107,10 +107,10 @@ class ContextAssemblerTest {
     /** 内容少于保底的块只占实际大小，腾出的预算回流给其他块。 */
     @Test
     void smallBlockOnlyConsumesWhatItHas() {
-        ContextAssembler assembler = assembler(ContextScene.GENERATE, 1000, Map.of(),
+        ContextAssembler assembler = assembler(ContextScene.GENERATE_KNOWLEDGE, 1000, Map.of(),
                 Map.of(BlockType.SUMMARY, 800, BlockType.RETRIEVAL, 100));
 
-        Allocation allocation = assembler.allocate(ContextScene.GENERATE, List.of(
+        Allocation allocation = assembler.allocate(ContextScene.GENERATE_KNOWLEDGE, List.of(
                 block(BlockType.SYSTEM, 100),
                 block(BlockType.SUMMARY, 10),
                 block(BlockType.RETRIEVAL, 1000)));
@@ -122,9 +122,9 @@ class ContextAssemblerTest {
     /** 历史超预算时保留最新的对话，丢弃最旧的整条消息。 */
     @Test
     void historyKeepsNewestMessages() {
-        ContextAssembler assembler = assembler(ContextScene.GENERATE, 1000, Map.of(), Map.of());
+        ContextAssembler assembler = assembler(ContextScene.GENERATE_KNOWLEDGE, 1000, Map.of(), Map.of());
 
-        Allocation allocation = assembler.allocate(ContextScene.GENERATE, List.of(
+        Allocation allocation = assembler.allocate(ContextScene.GENERATE_KNOWLEDGE, List.of(
                 block(BlockType.SYSTEM, 100),
                 ContextBlock.of(BlockType.HISTORY, List.of(
                         repeated('甲', 400), repeated('乙', 400), repeated('丙', 400)))));

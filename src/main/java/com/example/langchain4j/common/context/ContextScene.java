@@ -12,8 +12,12 @@ public enum ContextScene {
     REWRITE,
     /** 意图与子查询规划：system + query。 */
     INTENT_PLAN,
-    /** 知识问答生成：五块全量。 */
-    GENERATE,
+    /** 知识问答生成：检索为主，历史和记忆只作补充。 */
+    GENERATE_KNOWLEDGE,
+    /** 代码生成：上一轮代码必须原文保留，历史保底高于检索。 */
+    GENERATE_CODE,
+    /** 闲聊：不依赖检索资料，预算只需覆盖少量历史。 */
+    CHITCHAT,
     /** 答案质检：query + 检索资料 + 候选回答。 */
     VALIDATE,
     /** 质检失败后的纠错重查：query + 失败原因。 */
