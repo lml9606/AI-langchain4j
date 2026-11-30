@@ -1,19 +1,19 @@
 package com.example.langchain4j.config;
 
-import com.example.langchain4j.auth.security.UserContext;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.context.ContextRegistry;
+import io.micrometer.context.ContextSnapshotFactory;
 import lombok.extern.slf4j.Slf4j;
-import org.slf4j.MDC;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.task.TaskDecorator;
+import org.springframework.core.task.support.ContextPropagatingTaskDecorator;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.RejectedExecutionHandler;
 import java.util.concurrent.ThreadPoolExecutor;
-import java.util.Map;
 
 /**
  * 线程池配置：按用途隔离 agentExecutor、llmExecutor、knowledgeImportExecutor、
@@ -27,11 +27,26 @@ import java.util.Map;
  * - summaryExecutor 单线程：摘要任务不阻塞主链路、可丢弃，下轮装配按幂等锚点续跑。
  *
  * 共性：有界队列 + 拒绝策略（防内存打爆）、优雅停机（配合 server.shutdown=graceful）、
- * MDC 传递（TaskDecorator 复制 traceId 到工作线程）、容量 Gauge（供告警规则监测线程池饱和）。
+ * 上下文传递（ContextPropagatingTaskDecorator 统一复制 MDC、Observation 和登录用户上下文）、
+ * 容量 Gauge（供告警规则监测线程池饱和）。
  */
 @Slf4j
 @Configuration
 public class AsyncConfig {
+
+    /** 上下文快照工厂：由 ContextRegistry 构建，供所有线程池共享。 */
+    private final ContextSnapshotFactory contextSnapshotFactory;
+
+    /**
+     * 注入跨线程上下文注册表，构建快照工厂。
+     *
+     * 工厂在启动期构建一次即可，内部线程安全；每次提交任务时用它抓取当前线程快照。
+     */
+    public AsyncConfig(ContextRegistry contextRegistry) {
+        this.contextSnapshotFactory = ContextSnapshotFactory.builder()
+                .contextRegistry(contextRegistry)
+                .build();
+    }
 
     @Bean("agentExecutor")
     public ThreadPoolTaskExecutor agentExecutor(AgentProperties properties, MeterRegistry registry) {
@@ -133,24 +148,18 @@ public class AsyncConfig {
      * 身份透传的必要性：图执行线程池内的知识检索按当前用户做数据隔离，
      * 不透传时图内检索会退化为“匿名仅见公共库”。
      */
+    /**
+     * 跨线程上下文装饰器。
+     *
+     * 交给 Spring 的 ContextPropagatingTaskDecorator 统一处理：
+     * MDC（日志 traceId）、Observation（span 父子）、UserContext（用户隔离）
+     * 都由 ContextRegistry 里注册的访问器负责抓取与还原，避免每个线程池各写一份拷贝逻辑。
+     *
+     * 注意：它只在 execute() 路径生效；submit() 会绕过装饰器，需要在提交处用
+     * ContextSnapshot 手动包裹。
+     */
     private TaskDecorator contextTaskDecorator() {
-        return runnable -> {
-            Map<String, String> mdcContext = MDC.getCopyOfContextMap();
-            String userId = UserContext.get();
-            String role = UserContext.role();
-            return () -> {
-                if (mdcContext != null) {
-                    MDC.setContextMap(mdcContext);
-                }
-                UserContext.set(userId, role);
-                try {
-                    runnable.run();
-                } finally {
-                    UserContext.clear();
-                    MDC.clear();
-                }
-            };
-        };
+        return new ContextPropagatingTaskDecorator(contextSnapshotFactory);
     }
 
     /** 拒绝策略：队列满抛异常（带自定义信息），由调用方捕获转业务错误码，而不是无限等待 */

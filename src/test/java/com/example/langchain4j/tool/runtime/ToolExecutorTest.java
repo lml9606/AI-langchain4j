@@ -2,6 +2,8 @@ package com.example.langchain4j.tool.runtime;
 
 import com.example.langchain4j.auth.security.UserContext;
 import com.example.langchain4j.common.metrics.AgentMetrics;
+import com.example.langchain4j.common.trace.TraceCollector;
+import com.example.langchain4j.common.trace.TraceSupport;
 import com.example.langchain4j.common.util.JsonUtil;
 import com.example.langchain4j.config.AgentProperties;
 import com.example.langchain4j.guard.RateLimiter;
@@ -55,6 +57,12 @@ class ToolExecutorTest {
     private ThreadPoolTaskExecutor taskExecutor;
     private ToolExecutor executor;
 
+    /** 构造无请求上下文的追踪入口：MDC 为空时 start 返回 NOOP，不影响被测逻辑。 */
+    private TraceSupport traceSupport() {
+        return new TraceSupport(io.micrometer.observation.ObservationRegistry.create(),
+                new TraceCollector(properties), properties);
+    }
+
     /** 组装真实线程池与访问策略，只替换外部依赖和工具实现。 */
     @BeforeEach
     void setUp() throws Exception {
@@ -66,7 +74,8 @@ class ToolExecutorTest {
         taskExecutor.setQueueCapacity(10);
         taskExecutor.initialize();
         executor = new ToolExecutor(registry, new ToolAccessPolicy(registry, properties),
-                metrics, taskExecutor, properties, rateLimiter, writeExecutionTemplate);
+                metrics, taskExecutor, properties, rateLimiter, writeExecutionTemplate,
+                traceSupport());
         UserContext.set("eval-user", "USER");
         lenient().when(rateLimiter.tryAcquire(anyString(), anyInt())).thenReturn(true);
         lenient().when(tool.execute(any(), any(JsonNode.class)))

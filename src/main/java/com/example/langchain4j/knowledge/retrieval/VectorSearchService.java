@@ -2,6 +2,8 @@ package com.example.langchain4j.knowledge.retrieval;
 
 import com.example.langchain4j.auth.security.UserContext;
 import com.example.langchain4j.common.metrics.AgentMetrics;
+import com.example.langchain4j.common.trace.TraceSpan;
+import com.example.langchain4j.common.trace.TraceSupport;
 import com.example.langchain4j.config.AgentProperties;
 import com.example.langchain4j.knowledge.embedding.EmbeddingService;
 import com.example.langchain4j.knowledge.embedding.SparseEmbeddingService;
@@ -41,16 +43,19 @@ public class VectorSearchService {
     private final SparseEmbeddingService sparseEmbeddingService;
     private final AgentProperties properties;
     private final AgentMetrics metrics;
+    /** 链路追踪：检索是链路里最容易被低估的耗时点，单独成 span。 */
+    private final TraceSupport traceSupport;
 
-    /** 注入知识块查询、稠密/稀疏嵌入服务、Agent 配置与指标采集器。 */
+    /** 注入知识块查询、稠密/稀疏嵌入服务、Agent 配置、指标采集器与链路追踪。 */
     public VectorSearchService(KnowledgeChunkMapper knowledgeChunkMapper, EmbeddingService embeddingService,
                                SparseEmbeddingService sparseEmbeddingService, AgentProperties properties,
-                               AgentMetrics metrics) {
+                               AgentMetrics metrics, TraceSupport traceSupport) {
         this.knowledgeChunkMapper = knowledgeChunkMapper;
         this.embeddingService = embeddingService;
         this.sparseEmbeddingService = sparseEmbeddingService;
         this.properties = properties;
         this.metrics = metrics;
+        this.traceSupport = traceSupport;
     }
 
     /** 使用默认可见范围检索指定条数的知识块。 */
@@ -90,6 +95,26 @@ public class VectorSearchService {
      */
     public KnowledgeRetrievalResult retrieve(String query, int topK, boolean privateOnly,
                                              int contextBudget) {
+        // 只包一次检索入口：内部分支（稠密/稀疏/融合）不单独建 span，避免节点过多
+        try (TraceSpan span = traceSupport.startSpan("retrieval.search")) {
+            span.tag("private", String.valueOf(privateOnly))
+                    .tag("topK", String.valueOf(topK));
+            try {
+                KnowledgeRetrievalResult result = retrieveInternal(query, topK, privateOnly, contextBudget);
+                if (result != null) {
+                    span.tagHigh("hits", String.valueOf(result.hitCount()));
+                }
+                return result;
+            } catch (RuntimeException e) {
+                span.error(e);
+                throw e;
+            }
+        }
+    }
+
+    /** 实际检索逻辑：双通道召回、RRF 融合与上下文装配；span 由外层统一管理。 */
+    private KnowledgeRetrievalResult retrieveInternal(String query, int topK, boolean privateOnly,
+                                                      int contextBudget) {
         List<ScoredChunk> hits = searchScored(query, topK, privateOnly);
         if (hits.isEmpty()) {
             return KnowledgeRetrievalResult.empty();

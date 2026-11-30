@@ -5,6 +5,8 @@ import com.example.langchain4j.common.context.BlockType;
 import com.example.langchain4j.common.context.ContextAssembler;
 import com.example.langchain4j.common.context.ContextBlock;
 import com.example.langchain4j.common.context.ContextScene;
+import com.example.langchain4j.common.trace.TraceSpan;
+import com.example.langchain4j.common.trace.TraceSupport;
 import com.example.langchain4j.common.exception.BizException;
 import com.example.langchain4j.common.exception.ErrorCode;
 import com.example.langchain4j.common.metrics.AgentMetrics;
@@ -66,6 +68,8 @@ public class UserMemoryService {
     private final ThreadPoolTaskExecutor memoryExecutor;
     private final AgentMetrics metrics;
     private final ContextAssembler contextAssembler;
+    /** 链路追踪：抽取跑在后台线程，请求已结束时以 late span 形式出现。 */
+    private final TraceSupport traceSupport;
 
     /**
      * 注入 Mapper、LLM、提示词、向量服务与记忆专用线程池；服务本身无本地状态。
@@ -79,7 +83,8 @@ public class UserMemoryService {
                              EmbeddingService embeddingService,
                              @Qualifier("memoryExecutor") ThreadPoolTaskExecutor memoryExecutor,
                              AgentMetrics metrics,
-                             ContextAssembler contextAssembler) {
+                             ContextAssembler contextAssembler,
+                             TraceSupport traceSupport) {
         this.memoryMapper = memoryMapper;
         this.memoryStore = memoryStore;
         this.extractTaskMapper = extractTaskMapper;
@@ -90,6 +95,7 @@ public class UserMemoryService {
         this.memoryExecutor = memoryExecutor;
         this.metrics = metrics;
         this.contextAssembler = contextAssembler;
+        this.traceSupport = traceSupport;
     }
 
     /**
@@ -275,10 +281,15 @@ public class UserMemoryService {
                 metrics.recordMemoryExtract("failed");
                 return;
             }
-            JsonNode node = llmGateway.generateJson(LlmRequest.of(resolveModel(),
-                            allocation.content(BlockType.SYSTEM), allocation.content(BlockType.QUERY))
-                    .maxOutputTokens(Math.max(128, properties.getMemory().getExtractMaxOutputTokens()))
-                    .scene("memory-extract"));
+            // 抽取是后台任务里最慢的一段，单独成 span；请求已结束时走 late span 分支
+            JsonNode node;
+            try (TraceSpan span = traceSupport.startSpan("async.memory_extract")) {
+                span.tag("conversation", conversationId == null ? "" : conversationId);
+                node = llmGateway.generateJson(LlmRequest.of(resolveModel(),
+                                allocation.content(BlockType.SYSTEM), allocation.content(BlockType.QUERY))
+                        .maxOutputTokens(Math.max(128, properties.getMemory().getExtractMaxOutputTokens()))
+                        .scene("memory-extract"));
+            }
             if (node == null || !node.path("memories").isArray()) {
                 markTaskQuietly(taskKey, "DONE");
                 metrics.recordMemoryExtract("empty");

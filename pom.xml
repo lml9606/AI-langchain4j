@@ -285,6 +285,13 @@
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-registry-prometheus</artifactId>
         </dependency>
+        <!-- Micrometer Context Propagation：跨线程传播 Observation / MDC / 用户上下文。
+             版本不在 Spring Boot BOM 内，需显式锁定；1.1.4 与 micrometer-observation 1.15.x 匹配 -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>context-propagation</artifactId>
+            <version>1.1.4</version>
+        </dependency>
         <!-- API 文档（springdoc-openapi 2.8.x：Boot 3.5 官方适配线；
              JWT 认证在 OpenApiConfig 配置 Bearer 方案；生产可设 springdoc.api-docs.enabled=false 关闭文档 -->
         <dependency>

@@ -1,6 +1,8 @@
 package com.example.langchain4j.graph.builder;
 
 import com.example.langchain4j.common.metrics.AgentMetrics;
+import com.example.langchain4j.common.trace.TraceSupport;
+import com.example.langchain4j.common.trace.TraceSpan;
 import com.example.langchain4j.config.AgentProperties;
 import com.example.langchain4j.graph.common.nodes.FinalizeNode;
 import com.example.langchain4j.graph.constant.GraphNodes;
@@ -113,6 +115,7 @@ public class AgentGraphBuilder {
     private final FinalizeNode finalizeNode;
     private final AgentProperties properties;
     private final AgentMetrics metrics;
+    private final TraceSupport traceSupport;
 
     public AgentGraphBuilder(WorkflowStateSerializer stateSerializer,
                              Router router,
@@ -134,7 +137,8 @@ public class AgentGraphBuilder {
                              ReactToolNode reactToolNode,
                              FinalizeNode finalizeNode,
                              AgentProperties properties,
-                             AgentMetrics metrics) {
+                             AgentMetrics metrics,
+                             TraceSupport traceSupport) {
         this.stateSerializer = stateSerializer;
         this.router = router;
         this.entryNode = entryNode;
@@ -156,6 +160,7 @@ public class AgentGraphBuilder {
         this.finalizeNode = finalizeNode;
         this.properties = properties;
         this.metrics = metrics;
+        this.traceSupport = traceSupport;
     }
 
     /**
@@ -266,10 +271,11 @@ public class AgentGraphBuilder {
     }
 
     /**
-     * 给图节点统一加指标埋点：记录节点耗时和是否抛出异常。
+     * 给图节点统一加指标与链路埋点：记录节点耗时、成功与否，并生成一个 span。
      *
-     * 埋点放在图装配层而不是每个节点内部，避免每个节点重复写计时模板；
-     * 节点内部仍保留业务日志，两者职责不同：这里回答“哪个节点慢”，业务日志回答“为什么慢”。
+     * 埋点放在图装配层而不是每个节点内部，避免 18 个节点各写一份计时和 span；
+     * 节点内部仍保留业务日志，三者职责不同：span 回答“谁调用谁、各花多久”，
+     * 指标回答“哪个节点慢”，业务日志回答“为什么慢”。
      *
      * @param node   节点名
      * @param action 原节点动作
@@ -277,14 +283,22 @@ public class AgentGraphBuilder {
      */
     private AsyncNodeAction<WorkflowState> timed(String node, NodeAction<WorkflowState> action) {
         return node_async(state -> {
+            // 每个节点一个 span：放在装配层统一包，业务节点不需要感知追踪代码。
+            // span 名用节点名（有限集合），符合低基数要求。
             long start = System.currentTimeMillis();
             boolean success = false;
-            try {
-                Map<String, Object> updates = action.apply(state);
-                success = true;
-                return updates;
-            } finally {
-                metrics.recordNodeExecution(node, success, System.currentTimeMillis() - start);
+            try (TraceSpan span = traceSupport.startSpan("graph.node." + node)) {
+                span.tag("node", node);
+                try {
+                    Map<String, Object> updates = action.apply(state);
+                    success = true;
+                    return updates;
+                } catch (RuntimeException e) {
+                    span.error(e);
+                    throw e;
+                } finally {
+                    metrics.recordNodeExecution(node, success, System.currentTimeMillis() - start);
+                }
             }
         });
     }

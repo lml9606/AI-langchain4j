@@ -65,6 +65,9 @@ public class AgentProperties {
     /** 上下文预算配置（按调用场景分配 token） */
     private Context context = new Context();
 
+    /** 链路追踪配置（span 收集与日志树） */
+    private Trace trace = new Trace();
+
     /** 工具运行时配置（全局写开关、超时、限流、人工确认与执行线程池） */
     private Tool tool = new Tool();
 
@@ -520,6 +523,22 @@ public class AgentProperties {
             /** 各块保底 token 数，key 为 BlockType 枚举名 */
             private Map<BlockType, Integer> minimums = new EnumMap<>(BlockType.class);
         }
+    }
+
+    /**
+     * 链路追踪配置。
+     *
+     * 关闭 enabled 后不再创建 span，日志里的 traceId 仍然保留，
+     * 相当于退回“只有关联键、没有结构”的状态，用于出问题时的快速回退。
+     */
+    @Data
+    public static class Trace {
+        /** 总开关：false 时不创建 span、不收集、不打树 */
+        private boolean enabled = true;
+        /** 单 trace 最多保留的 span 数，防止 ReAct 循环把内存和日志打满 */
+        private int maxSpansPerTrace = 200;
+        /** 请求结束时是否打印缩进树；关闭后只打一行汇总 */
+        private boolean logTree = true;
     }
 
 }

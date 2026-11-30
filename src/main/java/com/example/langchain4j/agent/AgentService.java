@@ -58,6 +58,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Supplier;
 
+import io.micrometer.context.ContextRegistry;
+import io.micrometer.context.ContextSnapshot;
+
 /**
  * Agent 编排服务：限流、会话、会话锁、图执行和响应组装。
  * <p>
@@ -88,6 +91,7 @@ public class AgentService {
     private final ToolExecutionService toolExecutionService;
     private final UserMemoryService userMemoryService;
     private final TaskRunService taskRunService;
+    private final ContextRegistry contextRegistry;
 
     /**
      * 注入图执行、会话、限流、模型与确认等编排依赖。
@@ -105,7 +109,8 @@ public class AgentService {
                         ConfirmationCancellationService confirmationCancellationService,
                         ToolExecutionService toolExecutionService,
                         UserMemoryService userMemoryService,
-                        TaskRunService taskRunService) {
+                        TaskRunService taskRunService,
+                        ContextRegistry contextRegistry) {
         this.agentGraph = agentGraph;
         this.taskConfirmService = taskConfirmService;
         this.rateLimiter = rateLimiter;
@@ -125,6 +130,7 @@ public class AgentService {
         this.toolExecutionService = toolExecutionService;
         this.userMemoryService = userMemoryService;
         this.taskRunService = taskRunService;
+        this.contextRegistry = contextRegistry;
     }
 
     /**
@@ -1120,7 +1126,9 @@ public class AgentService {
         long timeoutSeconds = Math.max(10, properties.getExecutionTimeoutSeconds());
         Future<StreamOutcome> future;
         try {
-            future = agentExecutor.submit(() -> {
+            // submit() 绕过 TaskDecorator，提交前显式抓取上下文快照，保证图线程仍有 traceId 和登录用户
+            ContextSnapshot snapshot = ContextSnapshot.captureAll(contextRegistry);
+            future = agentExecutor.submit(snapshot.wrap(() -> {
                 WorkflowState last = null;
                 for (NodeOutput<WorkflowState> output : agentGraph.stream(inputs, config)) {
                     WorkflowState current = output.state();
@@ -1135,7 +1143,7 @@ public class AgentService {
                     }
                 }
                 return new StreamOutcome(last, false);
-            });
+            }));
         } catch (RejectedExecutionException e) {
             log.warn("[agent] executor overloaded, reject stream request, thread={}",
                     conversationId);
@@ -1253,7 +1261,9 @@ public class AgentService {
     private Future<WorkflowState> submitTask(Supplier<WorkflowState> task,
                                              String conversationId) {
         try {
-            return agentExecutor.submit(task::get);
+            // 同上：submit 路径不经过装饰器，用快照包裹 Callable
+            ContextSnapshot snapshot = ContextSnapshot.captureAll(contextRegistry);
+            return agentExecutor.submit(snapshot.wrap(task::get));
         } catch (RejectedExecutionException e) {
             log.warn("[agent] executor overloaded, reject request, thread={}", conversationId);
             throw new BizException(ErrorCode.TOO_MANY_REQUESTS, "系统繁忙，请稍后重试");

@@ -4,6 +4,8 @@ import com.example.langchain4j.common.concurrent.BoundedCall;
 import com.example.langchain4j.common.exception.BizException;
 import com.example.langchain4j.common.exception.ErrorCode;
 import com.example.langchain4j.common.metrics.AgentMetrics;
+import com.example.langchain4j.common.trace.TraceSpan;
+import com.example.langchain4j.common.trace.TraceSupport;
 import com.example.langchain4j.common.util.Throwables;
 import com.example.langchain4j.config.AgentProperties;
 import com.example.langchain4j.guard.RateLimiter;
@@ -46,19 +48,23 @@ public class LlmInvoker {
     private final AgentProperties properties;
     /** 指标：记录调用耗时、成功率和 token 用量。 */
     private final AgentMetrics metrics;
+    /** 链路追踪：每次模型调用生成一个 span，覆盖全部重试。 */
+    private final TraceSupport traceSupport;
 
     public LlmInvoker(ModelRegistry modelRegistry,
                       @Qualifier("llmExecutor") Executor llmExecutor,
                       RateLimiter rateLimiter,
                       LlmCircuitBreaker circuitBreaker,
                       AgentProperties properties,
-                      AgentMetrics metrics) {
+                      AgentMetrics metrics,
+                      TraceSupport traceSupport) {
         this.modelRegistry = modelRegistry;
         this.llmExecutor = llmExecutor;
         this.rateLimiter = rateLimiter;
         this.circuitBreaker = circuitBreaker;
         this.properties = properties;
         this.metrics = metrics;
+        this.traceSupport = traceSupport;
     }
 
     /**
@@ -68,6 +74,28 @@ public class LlmInvoker {
      */
     public LlmResult invoke(String modelName, List<ChatMessage> messages,
                             ResponseFormat responseFormat, Integer maxOutputTokens) {
+        // 一次 span 覆盖全部重试：重试次数体现在结果属性里，避免把一次调用拆成多个孤立节点
+        try (TraceSpan span = traceSupport.startSpan("llm.generate")) {
+            span.tag("model", modelName == null ? "" : modelName)
+                    .tag("format", responseFormat == null ? "text" : "json");
+            try {
+                LlmResult result = invokeInternal(modelName, messages, responseFormat, maxOutputTokens);
+                if (result != null) {
+                    span.tagHigh("input.tokens", tokenText(result.inputTokens()))
+                            .tagHigh("output.tokens", tokenText(result.outputTokens()))
+                            .tag("truncated", String.valueOf(result.truncated()));
+                }
+                return result;
+            } catch (RuntimeException e) {
+                span.error(e);
+                throw e;
+            }
+        }
+    }
+
+    /** 实际的重试、熔断、限流与调用逻辑；span 生命周期由外层 invoke 统一管理。 */
+    private LlmResult invokeInternal(String modelName, List<ChatMessage> messages,
+                                     ResponseFormat responseFormat, Integer maxOutputTokens) {
         if (messages == null || messages.isEmpty()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "LLM 调用消息不能为空");
         }
@@ -105,6 +133,11 @@ public class LlmInvoker {
         metrics.recordLlmCall(modelName, false, System.currentTimeMillis() - start);
         log.error("[llm] all attempts failed, model={}", modelName, lastFailure);
         throw new BizException(ErrorCode.AGENT_LLM_UNAVAILABLE, "大模型服务暂时不可用", lastFailure);
+    }
+
+    /** token 数可能为空（部分模型不返回用量），统一转成字符串占位，避免日志出现裸 null。 */
+    private String tokenText(Integer tokens) {
+        return tokens == null ? "unknown" : String.valueOf(tokens);
     }
 
     /** 模型级固定窗口限流：多实例共享计数，只限制真正发往模型的调用。 */

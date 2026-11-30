@@ -3,6 +3,8 @@ package com.example.langchain4j.tool.runtime;
 import com.example.langchain4j.auth.security.UserContext;
 import com.example.langchain4j.common.concurrent.BoundedCall;
 import com.example.langchain4j.common.metrics.AgentMetrics;
+import com.example.langchain4j.common.trace.TraceSpan;
+import com.example.langchain4j.common.trace.TraceSupport;
 import com.example.langchain4j.common.util.JsonUtil;
 import com.example.langchain4j.common.util.Throwables;
 import com.example.langchain4j.config.AgentProperties;
@@ -50,6 +52,8 @@ public class ToolExecutor {
     private final WriteExecutionTemplate writeExecutionTemplate;
     /** 执行记录器：统一写指标和日志，所有失败分支都经过它。 */
     private final ToolExecutionRecorder recorder;
+    /** 链路追踪：一次工具调用一个 span，只记工具名和成败，不记参数原文。 */
+    private final TraceSupport traceSupport;
 
     public ToolExecutor(ToolRegistry registry,
                         ToolAccessPolicy accessPolicy,
@@ -57,13 +61,15 @@ public class ToolExecutor {
                         @Qualifier("toolExecutorPool") ThreadPoolTaskExecutor executor,
                         AgentProperties properties,
                         RateLimiter rateLimiter,
-                        WriteExecutionTemplate writeExecutionTemplate) {
+                        WriteExecutionTemplate writeExecutionTemplate,
+                        TraceSupport traceSupport) {
         this.registry = registry;
         this.accessPolicy = accessPolicy;
         this.executor = executor;
         this.properties = properties;
         this.rateLimiter = rateLimiter;
         this.writeExecutionTemplate = writeExecutionTemplate;
+        this.traceSupport = traceSupport;
         this.recorder = new ToolExecutionRecorder(metrics);
     }
 
@@ -80,6 +86,27 @@ public class ToolExecutor {
      * @return 工具结果；成功与失败都以 ToolResult 返回，不向调用方抛裸异常
      */
     public ToolResult invoke(ToolContext context, String toolName, JsonNode args) {
+        // 一次工具调用一个 span：参数只记工具名和成败，避免业务数据进日志
+        try (TraceSpan span = traceSupport.startSpan("tool.invoke")) {
+            span.tag("tool", toolName == null ? "" : toolName);
+            try {
+                ToolResult result = invokeInternal(context, toolName, args);
+                if (result != null) {
+                    span.tag("success", String.valueOf(result.success()));
+                    if (!result.errorCode().isBlank()) {
+                        span.tag("errorCode", result.errorCode());
+                    }
+                }
+                return result;
+            } catch (RuntimeException e) {
+                span.error(e);
+                throw e;
+            }
+        }
+    }
+
+    /** 实际执行逻辑：权限、写契约、Schema、限流、线程池与超时都在这里收口。 */
+    private ToolResult invokeInternal(ToolContext context, String toolName, JsonNode args) {
         long start = System.currentTimeMillis();
         JsonNode safeArgs = normalizeArgs(args);
 

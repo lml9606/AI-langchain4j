@@ -5,6 +5,8 @@ import com.example.langchain4j.common.context.BlockType;
 import com.example.langchain4j.common.context.ContextAssembler;
 import com.example.langchain4j.common.context.ContextBlock;
 import com.example.langchain4j.common.context.ContextScene;
+import com.example.langchain4j.common.trace.TraceSpan;
+import com.example.langchain4j.common.trace.TraceSupport;
 import com.example.langchain4j.config.AgentProperties;
 import com.example.langchain4j.llm.LlmGateway;
 import com.example.langchain4j.llm.model.LlmRequest;
@@ -40,6 +42,8 @@ public class SummaryService {
     private final ThreadPoolTaskExecutor summaryExecutor;
     private final PromptTemplateService promptTemplateService;
     private final ContextAssembler contextAssembler;
+    /** 链路追踪：摘要跑在后台线程，请求已结束时以 late span 形式出现。 */
+    private final TraceSupport traceSupport;
 
     public SummaryService(SummaryMapper summaryMapper,
                           MessageMapper messageMapper,
@@ -47,7 +51,8 @@ public class SummaryService {
                           AgentProperties properties,
                           ThreadPoolTaskExecutor summaryExecutor,
                           PromptTemplateService promptTemplateService,
-                          ContextAssembler contextAssembler) {
+                          ContextAssembler contextAssembler,
+                          TraceSupport traceSupport) {
         this.summaryMapper = summaryMapper;
         this.messageMapper = messageMapper;
         this.llmGateway = llmGateway;
@@ -55,6 +60,7 @@ public class SummaryService {
         this.summaryExecutor = summaryExecutor;
         this.promptTemplateService = promptTemplateService;
         this.contextAssembler = contextAssembler;
+        this.traceSupport = traceSupport;
     }
 
     /**
@@ -108,7 +114,11 @@ public class SummaryService {
             }
             try {
                 // 重写式：LLM 把已有摘要 + 本批新增对话合并重写为完整摘要
-                String refined = generateRefined(latest, messages);
+                String refined;
+                try (TraceSpan span = traceSupport.startSpan("async.summary")) {
+                    span.tag("messages", String.valueOf(messages.size()));
+                    refined = generateRefined(latest, messages);
+                }
                 if (refined.isBlank()) {
                     // LLM 失败/空输出：不推进锚点，下轮重试（幂等）
                     log.warn("[summary] refined empty, keep anchor, retry next round, thread={}, segment={}",

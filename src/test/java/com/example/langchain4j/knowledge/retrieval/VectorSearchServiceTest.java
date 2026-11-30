@@ -46,7 +46,10 @@ class VectorSearchServiceTest {
         properties.getRetrieval().setSparseMinScore(0.05);
         properties.getRetrieval().setRrfK(60);
         UserContext.set("user-1", "USER");
-        service = new VectorSearchService(mapper, embeddingService, sparseEmbeddingService, properties, metrics);
+        service = new VectorSearchService(mapper, embeddingService, sparseEmbeddingService, properties, metrics,
+                new com.example.langchain4j.common.trace.TraceSupport(
+                        io.micrometer.observation.ObservationRegistry.create(),
+                        new com.example.langchain4j.common.trace.TraceCollector(properties), properties));
     }
 
     /** 清理 ThreadLocal，防止影响同一 JVM 内的其他测试。 */
