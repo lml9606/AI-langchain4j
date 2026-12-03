@@ -2,7 +2,6 @@ package com.example.langchain4j.common.trace;
 
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationHandler;
-import io.micrometer.observation.ObservationRegistry;
 import org.springframework.stereotype.Component;
 
 /**
@@ -17,14 +16,15 @@ public class TraceSpanHandler implements ObservationHandler<Observation.Context>
     private final TraceCollector collector;
 
     /**
-     * 注册到全局 ObservationRegistry。
+     * 创建业务 span 处理器。
      *
-     * 在构造期注册而不是另建配置类，是因为处理器本身无状态，
-     * 生命周期与 Spring 容器一致，不存在重复注册风险。
+     * Spring Boot 构建 ObservationRegistry 时会自动收集并注册 ObservationHandler Bean；
+     * 这里不再反向注入注册表，避免处理器与注册表形成循环依赖。
+     *
+     * @param collector span 结束后负责记录数据的收集器
      */
-    public TraceSpanHandler(ObservationRegistry registry, TraceCollector collector) {
+    public TraceSpanHandler(TraceCollector collector) {
         this.collector = collector;
-        registry.observationConfig().observationHandler(this);
     }
 
     /** 只处理本系统创建的 span；外部观测没有 spanId，交给它们自己的处理器。 */

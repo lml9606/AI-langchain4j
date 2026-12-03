@@ -32,8 +32,8 @@ class TracePipelineTest {
         AgentProperties properties = new AgentProperties();
         ObservationRegistry registry = ObservationRegistry.create();
         TraceCollector collector = new TraceCollector(properties);
-        // 处理器在构造期注册到注册表，这一步等价于 Spring 容器启动
-        new TraceSpanHandler(registry, collector);
+        // Spring Boot 会自动收集 ObservationHandler Bean 并注册；单测里手动注册等价
+        registry.observationConfig().observationHandler(new TraceSpanHandler(collector));
         TraceSupport traceSupport = new TraceSupport(registry, collector, properties);
 
         MDC.put("traceId", "trc-pipeline-1");

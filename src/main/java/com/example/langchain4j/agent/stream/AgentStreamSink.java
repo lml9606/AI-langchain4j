@@ -9,6 +9,11 @@ package com.example.langchain4j.agent.stream;
 @FunctionalInterface
 public interface AgentStreamSink {
 
+    /** 只关心最终结果的接收端：丢弃所有中间事件，供同步链路复用同一套流程。 */
+    static AgentStreamSink noop() {
+        return event -> true;
+    }
+
     /**
      * 发送一个事件。
      *

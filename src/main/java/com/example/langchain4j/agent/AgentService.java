@@ -134,90 +134,54 @@ public class AgentService {
     }
 
     /**
-     * 同步对话：在会话锁内完成用户消息落库、上下文装配、图执行和助手消息落库。
-     * <p>
-     * conversationId 同时作为 LangGraph 的 threadId，checkpoint 按 threadId 隔离存储，
-     * 因此一个会话对应一条 checkpoint 历史，续聊或断点恢复时可以直接找回对应状态。
-     * 限流、输入清洗、模型解析和会话初始化在锁外完成；图执行异常和整体超时由后续调用统一处理。
-     * <p>
+     * 同步对话：与流式链路共用同一套准备、加锁、图执行、落库和收尾流程，
+     * 差别只在于事件接收端是一个丢弃中间事件的 no-op sink，最终直接返回响应对象。
+     *
+     * conversationId 同时作为 LangGraph 的 threadId，checkpoint 按 threadId 隔离存储。
      * 返回本轮最终响应；输入非法、限流、会话锁冲突或执行失败时抛出对应的业务异常。
      */
     public ChatResponse chat(ChatRequest request) {
-        long start = System.currentTimeMillis();
-        metrics.recordAgentRequest();
-        // 身份以 JWT 为准（JwtAuthFilter 已解析写入上下文，登录态不可伪造）
-        String userId = UserContext.require();
-        // 1. 限流（超限抛 429）
-        rateLimiter.checkAcquire(userId);
-        // 2. 输入规整：控制字符清洗 + trim（Controller @Valid 拦空/超长，这里堵“全是控制字符”的漏网输入）
-        String query = normalizeQuery(request.getQuery());
-        // 3. 解析本轮模型（前端指定优先，空则默认；未知模型抛 400 快速失败）
-        String model = modelRegistry.resolve(request.getModel());
-        // 3.5 回答模式与检索可见范围归一（白名单外回默认；入图前收敛，图内不再校验）
-        String answerMode = normalizeAnswerMode(request.getAnswerMode());
-        String visibility = normalizeVisibility(request.getVisibility());
-        // 4. 会话初始化（失败抛 DB_UNAVAILABLE，快速失败）
-        String conversationId =
-                conversationService.ensureConversation(userId, request.getConversationId(), query);
-        log.info("[agent] chat start, conversation={}, model={}, queryLength={}, answerMode={}, " +
-                "visibility={}", conversationId, model, query.length(), answerMode, visibility);
-        // 5. 会话锁内：保存用户消息 → 装配记忆 → 图执行 → 保存助手消息
-        //    用户与助手消息都在锁内落库，一轮对话闭环后才释放锁；
-        //    否则上一轮释放锁后、下一轮先读到历史时，上一轮回答尚未落库，
-        //    会造成乱序（userA → userB → assistantA）与上下文丢失。
-        PreparedInvocation invocation = sessionLock.executeWithLock(conversationId, () -> {
-            // 新用户消息视为放弃旧确认：数据库先取消并提交，最后才清理 Redis 令牌。
-            confirmationCancellationService.cancelByNewMessage(conversationId, userId);
-            PreparedInvocation result =
-                    prepareAndInvoke(conversationId, userId, query, model, answerMode, visibility);
-            // 助手消息持久化（结果已生成，落库失败降级不阻断响应）；
-            // 超时路径在 invokeGraph 内返回降级应答，这里同样落库，保证一问一答闭环
-            // context 快照：改写视图锚定检索资料原文而非生成答案，防追问指代带偏
-            try {
-                conversationService.saveMessage(conversationId, Message.ROLE_ASSISTANT,
-                        result.state().result(), model, result.state().tokenUsage(),
-                        snapshotContext(result.state().context()));
-            } catch (Exception e) {
-                log.warn("[agent] save assistant message failed, degrade: {}", e.getMessage());
-            }
-            return result;
-        });
-        WorkflowState state = invocation.state();
-        if (state.fallback()) {
-            metrics.recordFallback();
+        TurnContext context = prepareRequest(request, "chat");
+        Execution execution = executeTurn(context, AgentStreamSink.noop(), this::runGraphWithTimeout);
+        if (execution.cancelled() || execution.response() == null) {
+            // 同步链路没有客户端断开的概念，走到这里说明执行结果缺失，按失败处理
+            throw new BizException(ErrorCode.AGENT_EXECUTION_FAILED, "同步执行未返回结果");
         }
-        // 转人工轮自动建单（运营闭环；失败降级不阻断响应）
-        if (state.handoff()) {
-            ticketService.createIfAbsent(userId, conversationId, query, state.rootCause());
-        }
-        // 长期记忆异步抽取：只提交任务，不阻塞本轮响应；失败不影响对话
-        if (!state.fallback()) {
-            userMemoryService.extractAsync(userId, conversationId, invocation.userMessageId(),
-                    query, state.result());
-        }
-        log.info("[agent] chat done, conversation={}, intent={}, fallback={}, handoff={}, " +
-                        "costMs={}, resultLength={}, tokenUsage={}, toolCalls={}, rootCause={}",
-                conversationId, state.intent(), state.fallback(), state.handoff(),
-                System.currentTimeMillis() - start, resultLength(state.result()),
-                state.tokenUsage(), state.taskTrace().size(), state.rootCause());
-        return buildChatResponse(conversationId, state, start);
+        return execution.response();
     }
 
     /**
-     * 流式对话：与同步 chat 共用输入校验、限流、会话锁、消息落库和响应组装，
-     * 差别只在图执行阶段把节点进度实时推给 sink，最终结果通过 done 事件返回。
+     * 流式对话：与同步链路共用同一套流程，差别只在图执行阶段把节点进度实时推给 sink，
+     * 最终结果通过 done 事件返回。
      * <p>
      * 事件顺序：meta → node（0..N）→ done；失败时以 error 结束。
-     * 客户端断开（sink 返回 false）立即停止图执行，不落助手消息，
-     * 避免把半成品答案写进历史导致下一轮上下文错乱。
+     * 客户端断开（sink 返回 false）立即停止图执行，不落助手消息。
      *
      * @param request 对话请求（字段校验与同步 chat 一致）
      * @param sink    SSE 事件接收端；返回 false 表示客户端已断开
      */
     public void stream(ChatRequest request, AgentStreamSink sink) {
+        TurnContext context = prepareRequest(request, "stream");
+        Execution execution = executeTurn(context, sink,
+                (ctx, turn) -> runGraphStreaming(ctx, turn, sink));
+        if (execution.cancelled()) {
+            log.info("[agent] stream cancelled mid-graph, conversation={}, costMs={}",
+                    context.conversationId(), System.currentTimeMillis() - context.start());
+            return;
+        }
+        sink.emit(AgentStreamEvent.of("done", execution.response()));
+    }
+
+    /**
+     * 两条链路共用的入口准备：身份、限流、输入清洗、模型解析、会话初始化。
+     *
+     * @param request 对话请求
+     * @param mode    日志标识（chat / stream），只影响日志文本
+     * @return 本轮共享上下文
+     */
+    private TurnContext prepareRequest(ChatRequest request, String mode) {
         long start = System.currentTimeMillis();
         metrics.recordAgentRequest();
-        // 身份、限流、输入清洗与同步链路完全一致，避免两套入口规则漂移
         String userId = UserContext.require();
         rateLimiter.checkAcquire(userId);
         String query = normalizeQuery(request.getQuery());
@@ -226,69 +190,121 @@ public class AgentService {
         String visibility = normalizeVisibility(request.getVisibility());
         String conversationId =
                 conversationService.ensureConversation(userId, request.getConversationId(), query);
-        log.info("[agent] stream start, conversation={}, model={}, queryLength={}, answerMode={}, "
-                        + "visibility={}", conversationId, model, query.length(), answerMode,
+        log.info("[agent] {} start, conversation={}, model={}, queryLength={}, answerMode={}, "
+                        + "visibility={}", mode, conversationId, model, query.length(), answerMode,
                 visibility);
+        return new TurnContext(userId, query, model, answerMode, visibility, conversationId,
+                start, mode);
+    }
 
-        // 先发送元信息：前端拿到 conversationId 后即可续聊和渲染本轮标题
-        Map<String, Object> meta = new LinkedHashMap<>();
-        meta.put("conversationId", conversationId);
-        meta.put("model", model);
-        meta.put("answerMode", answerMode);
-        meta.put("visibility", visibility);
-        if (!sink.emit(AgentStreamEvent.of("meta", meta))) {
-            log.info("[agent] stream cancelled before graph, conversation={}", conversationId);
-            return;
-        }
+    /**
+     * 两条链路共用的主流程：meta → 会话锁内准备与图执行 → 落库 → 收尾 → 组装响应。
+     *
+     * @param context 入口准备产物
+     * @param sink    事件接收端；同步链路使用 no-op 实现
+     * @param runner  图执行方式：同步=提交+超时取消，流式=当前线程迭代并推送节点
+     * @return 响应对象 + 是否被客户端取消
+     */
+    private Execution executeTurn(TurnContext context, AgentStreamSink sink, GraphRunner runner) {
+        // 步骤1：先发 meta，前端拿到 conversationId 后即可续聊和渲染标题；同步链路被 noop sink 丢弃
+        sink.emit(AgentStreamEvent.of("meta", meta(context)));
 
-        PreparedInvocation invocation = sessionLock.executeWithLock(conversationId, () -> {
-            confirmationCancellationService.cancelByNewMessage(conversationId, userId);
-            PreparedTurn turn = prepareTurn(conversationId, userId, query, model);
-            RunnableConfig config = RunnableConfig.builder().threadId(conversationId).build();
-            Map<String, Object> inputs = buildInputs(query, turn.rewrite().rewritten(),
-                    turn.history(), turn.summary(), turn.memory(), model, userId, conversationId,
-                    answerMode, visibility);
-            WorkflowState result = executeGraphWithStream(inputs, config, conversationId, start,
-                    sink);
-            if (result == null) {
-                // 客户端中途断开：本轮不写助手消息；用户重发时按新问题处理
+        // 步骤2：会话锁内完成“准备 → 执行 → 落库”，保证一轮对话闭环后才释放锁
+        PreparedInvocation invocation = sessionLock.executeWithLock(context.conversationId(), () -> {
+            confirmationCancellationService.cancelByNewMessage(context.conversationId(),
+                    context.userId());
+            PreparedTurn turn = prepareTurn(context.conversationId(), context.userId(),
+                    context.query(), context.model());
+            WorkflowState state = runner.run(context, turn);
+            if (state == null) {
+                // 客户端中途断开：本轮不写助手消息，用户重发时按新问题处理
                 return null;
             }
-            try {
-                conversationService.saveMessage(conversationId, Message.ROLE_ASSISTANT,
-                        result.result(), model, result.tokenUsage(),
-                        snapshotContext(result.context()));
-            } catch (Exception e) {
-                log.warn("[agent] stream save assistant message failed, degrade: {}",
-                        e.getMessage());
-            }
-            return new PreparedInvocation(result, turn.userMessageId());
+            saveAssistantMessage(context, state);
+            return new PreparedInvocation(state, turn.userMessageId());
         });
 
         if (invocation == null) {
-            log.info("[agent] stream cancelled mid-graph, conversation={}, costMs={}",
-                    conversationId, System.currentTimeMillis() - start);
-            return;
+            return new Execution(null, true);
         }
+
+        // 步骤3：锁外收尾，失败都不阻断响应
         WorkflowState state = invocation.state();
         if (state.fallback()) {
             metrics.recordFallback();
         }
         if (state.handoff()) {
-            ticketService.createIfAbsent(userId, conversationId, query, state.rootCause());
+            ticketService.createIfAbsent(context.userId(), context.conversationId(),
+                    context.query(), state.rootCause());
         }
-        // 流式轮同样异步沉淀长期记忆；只在正常回答时抽取，避免把兜底文案当成事实
         if (!state.fallback()) {
-            userMemoryService.extractAsync(userId, conversationId, invocation.userMessageId(),
-                    query, state.result());
+            userMemoryService.extractAsync(context.userId(), context.conversationId(),
+                    invocation.userMessageId(), context.query(), state.result());
         }
-        ChatResponse response = buildChatResponse(conversationId, state, start);
-        log.info("[agent] stream done, conversation={}, intent={}, fallback={}, handoff={}, "
-                        + "costMs={}, resultLength={}, tokenUsage={}",
-                conversationId, state.intent(), state.fallback(), state.handoff(),
-                System.currentTimeMillis() - start, resultLength(state.result()),
-                state.tokenUsage());
-        sink.emit(AgentStreamEvent.of("done", response));
+        ChatResponse response = buildChatResponse(context.conversationId(), state, context.start());
+        log.info("[agent] {} done, conversation={}, intent={}, fallback={}, handoff={}, "
+                        + "costMs={}, resultLength={}, tokenUsage={}, toolCalls={}, rootCause={}",
+                context.mode(), context.conversationId(), state.intent(), state.fallback(),
+                state.handoff(),
+                System.currentTimeMillis() - context.start(), resultLength(state.result()),
+                state.tokenUsage(), state.taskTrace().size(), state.rootCause());
+        return new Execution(response, false);
+    }
+
+    /** 同步图执行：提交 agentExecutor + 整体超时 + 超时取消。 */
+    private WorkflowState runGraphWithTimeout(TurnContext context, PreparedTurn turn) {
+        long graphStart = System.currentTimeMillis();
+        RunnableConfig config = RunnableConfig.builder().threadId(context.conversationId()).build();
+        Map<String, Object> inputs = buildInputs(context.query(), turn.rewrite().rewritten(),
+                turn.history(), turn.summary(), turn.memory(), context.model(), context.userId(),
+                context.conversationId(), context.answerMode(), context.visibility());
+        return executeGraphWithTimeout(agentGraph, inputs, config, context.conversationId(), graphStart);
+    }
+
+    /** 流式图执行：在当前线程迭代，每完成一个节点推送 node 事件。 */
+    private WorkflowState runGraphStreaming(TurnContext context, PreparedTurn turn,
+                                            AgentStreamSink sink) {
+        RunnableConfig config = RunnableConfig.builder().threadId(context.conversationId()).build();
+        Map<String, Object> inputs = buildInputs(context.query(), turn.rewrite().rewritten(),
+                turn.history(), turn.summary(), turn.memory(), context.model(), context.userId(),
+                context.conversationId(), context.answerMode(), context.visibility());
+        return executeGraphWithStream(inputs, config, context.conversationId(), context.start(), sink);
+    }
+
+    /** 落助手消息；失败降级，不影响响应。 */
+    private void saveAssistantMessage(TurnContext context, WorkflowState state) {
+        try {
+            conversationService.saveMessage(context.conversationId(), Message.ROLE_ASSISTANT,
+                    state.result(), context.model(), state.tokenUsage(),
+                    snapshotContext(state.context()));
+        } catch (Exception e) {
+            log.warn("[agent] save assistant message failed, degrade: {}", e.getMessage());
+        }
+    }
+
+    /** meta 事件载荷：前端据此初始化会话和渲染参数。 */
+    private Map<String, Object> meta(TurnContext context) {
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("conversationId", context.conversationId());
+        meta.put("model", context.model());
+        meta.put("answerMode", context.answerMode());
+        meta.put("visibility", context.visibility());
+        return meta;
+    }
+
+    /** 入口准备产物：两条链路共享，避免各拼一套参数。 */
+    private record TurnContext(String userId, String query, String model, String answerMode,
+                               String visibility, String conversationId, long start, String mode) {
+    }
+
+    /** 一次执行的结果：response 为空表示被客户端取消。 */
+    private record Execution(ChatResponse response, boolean cancelled) {
+    }
+
+    /** 图执行方式：同步提交 + 超时取消，流式当前线程迭代并推送节点。 */
+    @FunctionalInterface
+    private interface GraphRunner {
+        WorkflowState run(TurnContext context, PreparedTurn turn);
     }
 
     /**
@@ -948,35 +964,6 @@ public class AgentService {
     }
 
     /**
-     * 锁内准备并执行图（同步路径）：保存用户消息 → 双视图装配 → 改写/话题归属 → 图执行。
-     * <p>
-     * 调用约束：必须已在 {@code sessionLock.executeWithLock(...)} 内调用。
-     * 会话锁覆盖“用户消息落库 → 图执行 → 助手消息落库”整轮闭环，保证同一会话
-     * 不会并发进入，也不会出现上一轮回答尚未落库、下一轮就读历史的乱序问题。
-     * <p>
-     * 职责边界：不处理限流、输入清洗、模型解析和会话创建，这些已经在 chat() 入口完成；
-     * 不负责助手消息落库、指标上报和转人工建单，由调用方拿到结果后处理。图执行异常
-     * 转成业务错误码抛出。
-     *
-     * @param conversationId 会话 ID（同时作为 LangGraph threadId 与 checkpoint 隔离维度）
-     * @param userId         当前用户 ID（入图后按用户隔离知识库与工具数据）
-     * @param query          清洗后的原始用户输入（用于落库与改写）
-     * @param model          本轮模型名（已由 ModelRegistry 解析）
-     * @param answerMode     回答模式（已归一，白名单外回默认）
-     * @param visibility     检索可见范围（已归一，白名单外回默认）
-     * @return 图执行最终状态 + 本轮用户消息 ID；超时路径返回 {@code fallback=true} 的降级状态
-     */
-    private PreparedInvocation prepareAndInvoke(String conversationId, String userId, String query,
-                                                String model, String answerMode, String visibility) {
-        // 步骤1：锁内准备本轮上下文：落用户消息、装配改写/生成双视图、改写与话题段归属
-        PreparedTurn turn = prepareTurn(conversationId, userId, query, model);
-        // 步骤2：把原始输入、改写句、生成视图交给完整图执行（意图 → 检索/工具 → 生成 → 校验 → 收尾）
-        WorkflowState state = invokeGraph(conversationId, userId, query, turn.rewrite().rewritten(),
-                turn.history(), turn.summary(), turn.memory(), model, answerMode, visibility);
-        return new PreparedInvocation(state, turn.userMessageId());
-    }
-
-    /**
      * 每轮锁内准备（同步/流式共用），装配两条独立的历史视图：
      * <p>
      * 改写视图取跨话题最近 N 条，只给改写器，用于指代消解和话题判断；生成视图取
@@ -1055,37 +1042,6 @@ public class AgentService {
     }
 
     /**
-     * 图执行（同步路径）：提交专用线程池 + 整体超时中止 + 异常转换为业务错误码。
-     * <p>
-     * 超时策略：Future 超时后调用 cancel(true) 尽力中断工作线程，并直接返回降级应答，
-     * 不再等待或接收可能稍后完成的返回值；user 和 assistant 仍照常落库，保证一问一答闭环。
-     * 取消是否成功只用于观测，不能说明工作线程一定已经停止。
-     *
-     * @param conversationId 会话 ID（threadId，checkpoint 隔离维度）
-     * @param userId         当前用户 ID（入图注入）
-     * @param query          原始用户输入（入图与日志使用）
-     * @param rewritten      改写后的自包含句（图内实际使用）
-     * @param history        生成视图（当前话题段内原文，role/content 键值对）
-     * @param summary        当前话题段摘要（可为空）
-     * @param memory         用户长期记忆文本（可为空）
-     * @param model          本轮模型名（已解析）
-     * @param answerMode     回答模式（已归一）
-     * @param visibility     检索可见范围（已归一）
-     * @return 图执行最终状态；超时返回降级 WorkflowState（fallback=true）
-     */
-    private WorkflowState invokeGraph(String conversationId, String userId, String query,
-                                      String rewritten, List<Map<String, String>> history,
-                                      String summary, String memory, String model,
-                                      String answerMode, String visibility) {
-        long start = System.currentTimeMillis();
-        RunnableConfig config = RunnableConfig.builder().threadId(conversationId).build();
-        Map<String, Object> inputs =
-                buildInputs(query, rewritten, history, summary, memory, model, userId,
-                        conversationId, answerMode, visibility);
-        return executeGraphWithTimeout(agentGraph, inputs, config, conversationId, start);
-    }
-
-    /**
      * 统一的图执行入口：提交专用线程池 + 整体超时 + 超时取消。
      * <p>
      * 只执行一次，不做 catch 后重跑：写工具、模型调用都可能产生副作用，
@@ -1123,61 +1079,38 @@ public class AgentService {
     private WorkflowState executeGraphWithStream(Map<String, Object> inputs, RunnableConfig config,
                                                  String conversationId, long start,
                                                  AgentStreamSink sink) {
-        long timeoutSeconds = Math.max(10, properties.getExecutionTimeoutSeconds());
-        Future<StreamOutcome> future;
+        long timeoutMs = Math.max(10, properties.getExecutionTimeoutSeconds()) * 1000L;
+        long deadline = start + timeoutMs;
+        WorkflowState last = null;
         try {
-            // submit() 绕过 TaskDecorator，提交前显式抓取上下文快照，保证图线程仍有 traceId 和登录用户
-            ContextSnapshot snapshot = ContextSnapshot.captureAll(contextRegistry);
-            future = agentExecutor.submit(snapshot.wrap(() -> {
-                WorkflowState last = null;
-                for (NodeOutput<WorkflowState> output : agentGraph.stream(inputs, config)) {
-                    WorkflowState current = output.state();
-                    if (current != null) {
-                        last = current;
-                    }
-                    // START/END 不是业务节点，不推送；其余节点完成一个推一个
-                    if (!output.isSTART() && !output.isEND()
-                            && !sink.emit(AgentStreamEvent.of("node",
-                            nodeView(output, current)))) {
-                        return new StreamOutcome(last, true);
-                    }
+            // 与同步链路一致：只在入口提交一次，图迭代就在当前线程完成，避免嵌套提交同一线程池。
+            // 当前线程已由 AgentStreamService 提交到 agentExecutor，装饰器已透传上下文。
+            for (NodeOutput<WorkflowState> output : agentGraph.stream(inputs, config)) {
+                // 超时只在节点边界检查：单节点内部依靠 LLM/工具自身的超时兜底
+                if (System.currentTimeMillis() > deadline) {
+                    log.warn("[agent] stream timeout at node boundary, thread={}, cost={}ms",
+                            conversationId, System.currentTimeMillis() - start);
+                    metrics.recordGraphDuration(System.currentTimeMillis() - start);
+                    return timeoutFallback();
                 }
-                return new StreamOutcome(last, false);
-            }));
-        } catch (RejectedExecutionException e) {
-            log.warn("[agent] executor overloaded, reject stream request, thread={}",
-                    conversationId);
-            throw new BizException(ErrorCode.TOO_MANY_REQUESTS, "系统繁忙，请稍后重试");
-        }
-
-        BoundedCall.Outcome<StreamOutcome> outcome =
-                BoundedCall.await(future, timeoutSeconds * 1000L);
-        if (outcome.status() == BoundedCall.Status.SUCCESS) {
-            StreamOutcome value = outcome.value();
-            if (value == null) {
-                throw new BizException(ErrorCode.AGENT_EXECUTION_FAILED, "图执行未返回结果");
+                WorkflowState current = output.state();
+                if (current != null) {
+                    last = current;
+                }
+                // START/END 不是业务节点，不推送；其余节点完成一个推一个
+                if (!output.isSTART() && !output.isEND()
+                        && !sink.emit(AgentStreamEvent.of("node", nodeView(output, current)))) {
+                    // 客户端断开：不落助手消息，用户重发时按新问题处理
+                    return null;
+                }
             }
-            metrics.recordGraphDuration(System.currentTimeMillis() - start);
-            if (value.cancelled()) {
-                return null;
-            }
-            return value.state() == null ? timeoutFallback() : value.state();
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            throw graphFailure(e, conversationId);
         }
-        if (outcome.status() == BoundedCall.Status.INTERRUPTED) {
-            Thread.currentThread().interrupt();
-            throw new BizException(ErrorCode.AGENT_EXECUTION_FAILED, "流式图执行被中断");
-        }
-        if (outcome.status() == BoundedCall.Status.FAILED) {
-            throw graphFailure(outcome.error(), conversationId);
-        }
-        if (outcome.status() == BoundedCall.Status.REJECTED) {
-            throw new BizException(ErrorCode.TOO_MANY_REQUESTS, "系统繁忙，请稍后重试");
-        }
-        long costMs = System.currentTimeMillis() - start;
-        metrics.recordGraphDuration(costMs);
-        log.warn("[agent] stream timeout after {}s, thread={}, task cancelled, return fallback",
-                timeoutSeconds, conversationId);
-        return timeoutFallback();
+        metrics.recordGraphDuration(System.currentTimeMillis() - start);
+        return last == null ? timeoutFallback() : last;
     }
 
     /**
@@ -1388,12 +1321,4 @@ public class AgentService {
     private record PreparedInvocation(WorkflowState state, Long userMessageId) {
     }
 
-    /**
-     * 流式图执行结果。
-     *
-     * @param state     最后一个节点后的图状态；客户端提前断开时可能只是半成品
-     * @param cancelled true=客户端断开导致主动停止迭代，本轮不应落助手消息
-     */
-    private record StreamOutcome(WorkflowState state, boolean cancelled) {
-    }
 }
