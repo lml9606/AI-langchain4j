@@ -6,6 +6,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -47,10 +48,12 @@ public class DeepSeekConfig {
                     .baseUrl(cfg.getBaseUrl())
                     .modelName(name)
                     .temperature(0.3)
+                    // 客户端超时：到点主动断开 HTTP 请求，避免池超时后请求还在跑
+                    .timeout(Duration.ofSeconds(Math.max(1, cfg.getTimeoutSeconds())))
                     .build();
             models.put(name, model);
-            log.info("[llm] DeepSeek chat model registered: model={}, baseUrl={}",
-                    name, cfg.getBaseUrl());
+            log.info("[llm] DeepSeek chat model registered: model={}, baseUrl={}, timeout={}s",
+                    name, cfg.getBaseUrl(), cfg.getTimeoutSeconds());
         }
         return models;
     }

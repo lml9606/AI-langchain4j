@@ -9,6 +9,7 @@ import com.example.langchain4j.agent.stream.AgentStreamSink;
 import com.example.langchain4j.auth.security.UserContext;
 import com.example.langchain4j.business.ticket.TicketService;
 import com.example.langchain4j.common.concurrent.BoundedCall;
+import com.example.langchain4j.common.concurrent.RequestDeadline;
 import com.example.langchain4j.common.constant.ChatOptions;
 import com.example.langchain4j.common.exception.BizException;
 import com.example.langchain4j.common.exception.ErrorCode;
@@ -137,6 +138,16 @@ public class AgentService {
      * 同步对话：与流式链路共用同一套准备、加锁、图执行、落库和收尾流程，
      * 差别只在于事件接收端是一个丢弃中间事件的 no-op sink，最终直接返回响应对象。
      *
+     * 本方法只是入口，完整流程按下面的顺序往下看：
+     * 1. prepareRequest：身份、限流、输入清洗、模型解析、会话初始化；
+     * 2. executeTurn：发 meta → 会话锁内 prepareTurn（保存用户消息、改写、话题分段、
+     *    触发摘要、召回长期记忆）→ runGraphWithTimeout（提交图执行并等待，超时可中断）
+     *    → saveAssistantMessage → 锁外收尾（兜底指标、转人工建单、长期记忆抽取）；
+     * 3. buildChatResponse：把最终状态组装成响应对象。
+     *
+     * 流式入口 stream 走的是同一个 executeTurn，只是把 runner 换成 runGraphStreaming、
+     * 把 noop sink 换成 SSE sink。
+     *
      * conversationId 同时作为 LangGraph 的 threadId，checkpoint 按 threadId 隔离存储。
      * 返回本轮最终响应；输入非法、限流、会话锁冲突或执行失败时抛出对应的业务异常。
      */
@@ -193,12 +204,20 @@ public class AgentService {
         log.info("[agent] {} start, conversation={}, model={}, queryLength={}, answerMode={}, "
                         + "visibility={}", mode, conversationId, model, query.length(), answerMode,
                 visibility);
+        long deadlineMillis = start + Math.max(10, properties.getExecutionTimeoutSeconds()) * 1000L;
         return new TurnContext(userId, query, model, answerMode, visibility, conversationId,
-                start, mode);
+                start, deadlineMillis, mode);
     }
 
     /**
      * 两条链路共用的主流程：meta → 会话锁内准备与图执行 → 落库 → 收尾 → 组装响应。
+     *
+     * 具体分工：
+     * - 会话锁内的 prepareTurn 负责保存用户消息、装配改写/生成双视图、改写与话题段归属、
+     *   触发异步摘要、召回长期记忆；
+     * - runner 只负责“怎么跑图”：同步实现提交线程池并带超时中断，流式实现当前线程迭代并推节点；
+     * - 锁内完成后才落助手消息，保证 user/assistant 一问一答不会乱序；
+     * - 锁外做兜底指标、工单和异步记忆抽取，这些失败都不影响响应。
      *
      * @param context 入口准备产物
      * @param sink    事件接收端；同步链路使用 no-op 实现
@@ -206,6 +225,18 @@ public class AgentService {
      * @return 响应对象 + 是否被客户端取消
      */
     private Execution executeTurn(TurnContext context, AgentStreamSink sink, GraphRunner runner) {
+        // 本轮总预算写在当前线程；改写、检索、生成、工具都通过 RequestDeadline 读取剩余额度
+        RequestDeadline.set(context.deadlineMillis());
+        try {
+            return executeTurnInternal(context, sink, runner);
+        } finally {
+            RequestDeadline.clear();
+        }
+    }
+
+    /** executeTurn 的实际流程；deadline 的设置与清理由外层统一负责。 */
+    private Execution executeTurnInternal(TurnContext context, AgentStreamSink sink,
+                                          GraphRunner runner) {
         // 步骤1：先发 meta，前端拿到 conversationId 后即可续聊和渲染标题；同步链路被 noop sink 丢弃
         sink.emit(AgentStreamEvent.of("meta", meta(context)));
 
@@ -294,7 +325,8 @@ public class AgentService {
 
     /** 入口准备产物：两条链路共享，避免各拼一套参数。 */
     private record TurnContext(String userId, String query, String model, String answerMode,
-                               String visibility, String conversationId, long start, String mode) {
+                               String visibility, String conversationId, long start,
+                               long deadlineMillis, String mode) {
     }
 
     /** 一次执行的结果：response 为空表示被客户端取消。 */
@@ -1051,10 +1083,25 @@ public class AgentService {
     private WorkflowState executeGraphWithTimeout(CompiledGraph<WorkflowState> graph,
                                                   Map<String, Object> inputs, RunnableConfig config,
                                                   String conversationId, long start) {
-        long timeoutSeconds = Math.max(10, properties.getExecutionTimeoutSeconds());
-        Future<WorkflowState> future = submitGraph(graph, inputs, config, conversationId);
+        // 等待预算取“图配置上限”和“本轮剩余 deadline”的较小值，避免前面的改写把总预算吃掉
+        long configuredMs = Math.max(10, properties.getExecutionTimeoutSeconds()) * 1000L;
+        long waitMs = RequestDeadline.remainingMs(configuredMs);
+        if (waitMs <= 0) {
+            log.warn("[agent] deadline exhausted before graph, thread={}", conversationId);
+            return timeoutFallback();
+        }
+        // 图跑在 agent 线程上，deadline 必须在这一侧重新设置，不能依赖提交线程的 ThreadLocal
+        long deadlineMillis = System.currentTimeMillis() + waitMs;
+        Future<WorkflowState> future = submitTask(() -> {
+            RequestDeadline.set(deadlineMillis);
+            try {
+                return graph.invoke(inputs, config).orElse(null);
+            } finally {
+                RequestDeadline.clear();
+            }
+        }, conversationId);
         try {
-            return awaitGraph(future, timeoutSeconds, conversationId, start);
+            return awaitGraph(future, waitMs, conversationId, start);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new BizException(ErrorCode.AGENT_EXECUTION_FAILED, "图执行被中断");
@@ -1082,6 +1129,8 @@ public class AgentService {
         long timeoutMs = Math.max(10, properties.getExecutionTimeoutSeconds()) * 1000L;
         long deadline = start + timeoutMs;
         WorkflowState last = null;
+        // 流式图执行就在当前线程迭代，deadline 直接挂在线程上，模型/工具调用按剩余预算收紧
+        RequestDeadline.set(deadline);
         try {
             // 与同步链路一致：只在入口提交一次，图迭代就在当前线程完成，避免嵌套提交同一线程池。
             // 当前线程已由 AgentStreamService 提交到 agentExecutor，装饰器已透传上下文。
@@ -1108,6 +1157,8 @@ public class AgentService {
             throw e;
         } catch (Exception e) {
             throw graphFailure(e, conversationId);
+        } finally {
+            RequestDeadline.clear();
         }
         metrics.recordGraphDuration(System.currentTimeMillis() - start);
         return last == null ? timeoutFallback() : last;
@@ -1180,15 +1231,6 @@ public class AgentService {
     }
 
     /**
-     * 提交到专用线程池；队列满直接 429，避免请求在队列里等到超时。
-     */
-    private Future<WorkflowState> submitGraph(CompiledGraph<WorkflowState> graph,
-                                              Map<String, Object> inputs, RunnableConfig config,
-                                              String conversationId) {
-        return submitTask(() -> graph.invoke(inputs, config).orElse(null), conversationId);
-    }
-
-    /**
      * 统一提交任务到专用线程池；图执行与确认执行共用同一拒绝策略。
      */
     private Future<WorkflowState> submitTask(Supplier<WorkflowState> task,
@@ -1208,11 +1250,11 @@ public class AgentService {
      * <p>
      * 翻译成图执行语义：成功完成、超时降级、中断、失败。
      */
-    private WorkflowState awaitGraph(Future<WorkflowState> future, long timeoutSeconds,
+    private WorkflowState awaitGraph(Future<WorkflowState> future, long timeoutMs,
                                      String conversationId,
                                      long start) throws InterruptedException {
         BoundedCall.Outcome<WorkflowState> outcome =
-                BoundedCall.await(future, timeoutSeconds * 1000L);
+                BoundedCall.await(future, timeoutMs);
         if (outcome.status() == BoundedCall.Status.SUCCESS) {
             return completeGraph(outcome.value(), conversationId, start);
         }
@@ -1230,9 +1272,9 @@ public class AgentService {
         long costMs = System.currentTimeMillis() - start;
         metrics.recordGraphDuration(costMs);
         log.warn(
-                "[agent] execution timeout after {}s, thread={}, task cancelled, return fallback " +
+                "[agent] execution timeout after {}ms, thread={}, task cancelled, return fallback " +
                         "answer",
-                timeoutSeconds, conversationId);
+                timeoutMs, conversationId);
         return timeoutFallback();
     }
 

@@ -2,6 +2,7 @@ package com.example.langchain4j.tool.runtime;
 
 import com.example.langchain4j.auth.security.UserContext;
 import com.example.langchain4j.common.concurrent.BoundedCall;
+import com.example.langchain4j.common.concurrent.RequestDeadline;
 import com.example.langchain4j.common.metrics.AgentMetrics;
 import com.example.langchain4j.common.trace.TraceSpan;
 import com.example.langchain4j.common.trace.TraceSupport;
@@ -145,8 +146,16 @@ public class ToolExecutor {
         }
 
         // 第六步：隔离线程池 + 超时取消；异常由 BoundedCall 归一，不向图抛裸异常。
-        int timeoutMs = definition.timeoutMs() > 0
+        // 第六步：隔离线程池 + 超时取消；超时取“工具配置”和“请求剩余预算”的较小值，
+        // 避免前面的节点把整体预算花光后，工具还能跑满自己的超时
+        int configuredMs = definition.timeoutMs() > 0
                 ? definition.timeoutMs() : properties.getTool().getTimeoutMs();
+        long remainingMs = RequestDeadline.remainingMs(configuredMs);
+        if (remainingMs <= 0) {
+            return record(context, toolName, ToolResult.failure(ToolErrorCode.TIMEOUT.name(),
+                    "本轮对话已超过整体超时预算", elapsed(start)), start);
+        }
+        int timeoutMs = (int) Math.min(Integer.MAX_VALUE, remainingMs);
         Callable<ToolResult> call = () -> registered.tool().execute(context, safeArgs);
         BoundedCall.Outcome<ToolResult> outcome = definition.sideEffect() == ToolSideEffect.READ_ONLY
                 ? BoundedCall.execute(call, executor, timeoutMs)

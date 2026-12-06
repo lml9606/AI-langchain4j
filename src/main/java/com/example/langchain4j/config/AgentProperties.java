@@ -251,6 +251,8 @@ public class AgentProperties {
          * 列表必须包含 agent.llm.default-model，否则启动期 ModelRegistry 校验 fail-fast。
          */
         private List<String> modelNames = List.of("deepseek-flash");
+        /** 单次模型请求超时（秒）：作为客户端超时，必须小于 agent.llm.timeout-seconds */
+        private int timeoutSeconds = 20;
     }
 
     @Data

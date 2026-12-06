@@ -1,6 +1,7 @@
 package com.example.langchain4j.llm;
 
 import com.example.langchain4j.common.concurrent.BoundedCall;
+import com.example.langchain4j.common.concurrent.RequestDeadline;
 import com.example.langchain4j.common.exception.BizException;
 import com.example.langchain4j.common.exception.ErrorCode;
 import com.example.langchain4j.common.metrics.AgentMetrics;
@@ -100,10 +101,19 @@ public class LlmInvoker {
             throw new BizException(ErrorCode.BAD_REQUEST, "LLM 调用消息不能为空");
         }
         int maxRetries = Math.max(1, properties.getLlm().getMaxRetries());
+        long configuredMs = Math.max(1, properties.getLlm().getTimeoutSeconds()) * 1000L;
         Exception lastFailure = null;
         long start = System.currentTimeMillis();
 
         for (int attempt = 0; attempt < maxRetries; attempt++) {
+            // 每次尝试都重新计算预算：前面的重试和上游节点花掉的时间会挤占本次可用额度
+            long timeoutMs = RequestDeadline.remainingMs(configuredMs);
+            if (timeoutMs <= 0) {
+                metrics.recordLlmCall(modelName, false, System.currentTimeMillis() - start);
+                log.warn("[llm] request deadline exhausted, model={}, attempt={}", modelName, attempt + 1);
+                throw new BizException(ErrorCode.AGENT_EXECUTION_FAILED,
+                        "本轮对话已超过整体超时预算，请重试");
+            }
             if (circuitBreaker.isOpen(modelName)) {
                 metrics.recordLlmCall(modelName, false, System.currentTimeMillis() - start);
                 throw new BizException(ErrorCode.AGENT_LLM_UNAVAILABLE, "大模型服务熔断中，请稍后重试");
@@ -113,7 +123,8 @@ public class LlmInvoker {
                 throw new BizException(ErrorCode.AGENT_RATE_LIMITED, "模型调用过于频繁，请稍后重试");
             }
             try {
-                LlmResult result = invokeOnce(modelName, messages, responseFormat, maxOutputTokens);
+                LlmResult result = invokeOnce(modelName, messages, responseFormat, maxOutputTokens,
+                        timeoutMs);
                 circuitBreaker.onSuccess(modelName);
                 metrics.recordLlmCall(modelName, true, System.currentTimeMillis() - start);
                 return result;
@@ -152,16 +163,16 @@ public class LlmInvoker {
      * 模型调用语义，不再重复实现 FutureTask/get/cancel 模板。
      */
     private LlmResult invokeOnce(String modelName, List<ChatMessage> messages,
-                                 ResponseFormat responseFormat, Integer maxOutputTokens) throws Exception {
+                                 ResponseFormat responseFormat, Integer maxOutputTokens,
+                                 long timeoutMs) throws Exception {
         ChatModel chatModel = modelRegistry.chatModel(modelName);
-        long timeoutSeconds = Math.max(1, properties.getLlm().getTimeoutSeconds());
         ChatRequest request = buildRequest(messages, responseFormat, resolveOutputLimit(maxOutputTokens));
         BoundedCall.Outcome<ChatResponse> outcome = BoundedCall.execute(
-                () -> chatModel.chat(request), llmExecutor, timeoutSeconds * 1000L);
+                () -> chatModel.chat(request), llmExecutor, timeoutMs);
         return switch (outcome.status()) {
             case SUCCESS -> toResult(modelName, outcome.value());
             case TIMEOUT -> throw new IllegalStateException(
-                    "模型调用超时（" + timeoutSeconds + "s）", outcome.error());
+                    "模型调用超时（" + timeoutMs + "ms）", outcome.error());
             case INTERRUPTED -> throw new IllegalStateException("模型调用被中断", outcome.error());
             case REJECTED -> throw new IllegalStateException("模型调用线程池已满", outcome.error());
             case FAILED -> throw new IllegalStateException(
