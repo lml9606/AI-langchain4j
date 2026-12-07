@@ -5,6 +5,9 @@ import com.example.langchain4j.auth.UserMapper;
 import com.example.langchain4j.auth.security.UserRole;
 import com.example.langchain4j.common.exception.BizException;
 import com.example.langchain4j.common.exception.ErrorCode;
+import com.example.langchain4j.space.SpaceService;
+import com.example.langchain4j.space.Tenant;
+import com.example.langchain4j.space.TenantMember;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
@@ -25,11 +28,14 @@ public class MerchantService {
 
     private final MerchantMapper merchantMapper;
     private final UserMapper userMapper;
+    private final SpaceService spaceService;
 
     /** 注入商户与用户存储；服务不直接读取 HTTP 身份。 */
-    public MerchantService(MerchantMapper merchantMapper, UserMapper userMapper) {
+    public MerchantService(MerchantMapper merchantMapper, UserMapper userMapper,
+                           SpaceService spaceService) {
         this.merchantMapper = merchantMapper;
         this.userMapper = userMapper;
+        this.spaceService = spaceService;
     }
 
     /**
@@ -48,13 +54,19 @@ public class MerchantService {
         }
         String ownerUserId = normalizeUser(request.ownerUserId());
         requireUser(ownerUserId, "商户归属用户不存在");
-        if (merchantMapper.selectByNo(merchantNo) != null) {
+        Tenant tenant = spaceService.requireCurrentBusinessTenant();
+        TenantMember ownerMember = spaceService.findCurrentMember(ownerUserId);
+        if (ownerMember == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "商户归属用户不是当前企业成员");
+        }
+        if (merchantMapper.selectByNo(tenant.getId(), merchantNo) != null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "商户编号已存在: " + merchantNo);
         }
         Merchant merchant = new Merchant();
+        merchant.setTenantId(tenant.getId());
         merchant.setMerchantNo(merchantNo);
         merchant.setMerchantName(request.merchantName().trim());
-        merchant.setOwnerUserId(ownerUserId);
+        merchant.setOwnerUserId(spaceService.businessSubject(tenant.getTenantCode(), ownerUserId));
         merchant.setStatus(normalizeStatus(request.status()));
         merchant.setCreatedBy(operator);
         merchant.setUpdatedBy(operator);
@@ -68,7 +80,7 @@ public class MerchantService {
         if (inserted == 0) {
             throw new BizException(ErrorCode.BAD_REQUEST, "商户创建冲突，请检查编号或归属用户");
         }
-        Merchant created = merchantMapper.selectByNo(merchantNo);
+        Merchant created = merchantMapper.selectByNo(tenant.getId(), merchantNo);
         log.info("[merchant] created, merchantNo={}, owner={}, by={}",
                 merchantNo, ownerUserId, operator);
         return created;
@@ -84,14 +96,19 @@ public class MerchantService {
      */
     @Transactional(rollbackFor = Exception.class)
     public Merchant update(String merchantNo, MerchantRequest request, String operator) {
-        Merchant existing = merchantMapper.selectByNoForUpdate(normalizeMerchantNo(merchantNo));
+        Tenant tenant = spaceService.requireCurrentBusinessTenant();
+        Merchant existing = merchantMapper.selectByNoForUpdate(
+                tenant.getId(), normalizeMerchantNo(merchantNo));
         if (existing == null) {
             throw new BizException(ErrorCode.NOT_FOUND, "商户不存在: " + merchantNo);
         }
         String ownerUserId = normalizeUser(request.ownerUserId());
         requireUser(ownerUserId, "商户归属用户不存在");
+        if (spaceService.findCurrentMember(ownerUserId) == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "商户归属用户不是当前企业成员");
+        }
         existing.setMerchantName(request.merchantName().trim());
-        existing.setOwnerUserId(ownerUserId);
+        existing.setOwnerUserId(spaceService.businessSubject(tenant.getTenantCode(), ownerUserId));
         existing.setStatus(normalizeStatus(request.status()));
         existing.setUpdatedBy(operator);
         int updated;
@@ -106,12 +123,13 @@ public class MerchantService {
         }
         log.info("[merchant] updated, merchantNo={}, owner={}, status={}, by={}",
                 existing.getMerchantNo(), ownerUserId, existing.getStatus(), operator);
-        return merchantMapper.selectByNo(existing.getMerchantNo());
+        return merchantMapper.selectByNo(tenant.getId(), existing.getMerchantNo());
     }
 
     /** 查询全部商户，仅由管理员接口调用。 */
     public List<Merchant> list() {
-        List<Merchant> merchants = merchantMapper.selectAll();
+        Tenant tenant = spaceService.requireCurrentBusinessTenant();
+        List<Merchant> merchants = merchantMapper.selectAll(tenant.getId());
         return merchants == null ? List.of() : merchants;
     }
 
@@ -125,16 +143,22 @@ public class MerchantService {
     @Transactional(rollbackFor = Exception.class)
     public void updateSupportAccess(String merchantNo, SupportMerchantAccessRequest request,
                                     String operator) {
-        Merchant merchant = merchantMapper.selectByNoForUpdate(normalizeMerchantNo(merchantNo));
+        Tenant tenant = spaceService.requireCurrentBusinessTenant();
+        Merchant merchant = merchantMapper.selectByNoForUpdate(
+                tenant.getId(), normalizeMerchantNo(merchantNo));
         if (merchant == null) {
             throw new BizException(ErrorCode.NOT_FOUND, "商户不存在: " + merchantNo);
         }
         String supportUserId = normalizeUser(request.supportUserId());
         User support = requireUser(supportUserId, "客服用户不存在");
-        if (!UserRole.SUPPORT.name().equalsIgnoreCase(support.getRole())) {
+        TenantMember supportMember = spaceService.findCurrentMember(supportUserId);
+        if (supportMember == null
+                || !UserRole.SUPPORT.name().equalsIgnoreCase(supportMember.getRoleCode())) {
             throw new BizException(ErrorCode.BAD_REQUEST, "指定用户不是 SUPPORT 角色");
         }
-        merchantMapper.upsertSupportScope(supportUserId, merchant.getId(),
+        String supportSubject = spaceService.businessSubject(
+                tenant.getTenantCode(), support.getUsername());
+        merchantMapper.upsertSupportScope(supportSubject, merchant.getId(),
                 request.enabled(), operator);
         log.info("[merchant] support scope updated, support={}, merchantNo={}, enabled={}, by={}",
                 supportUserId, merchant.getMerchantNo(), request.enabled(), operator);
@@ -153,7 +177,9 @@ public class MerchantService {
      */
     public Merchant requireAuthorizedMerchant(String merchantNo, String operatorUserId,
                                               String operatorRole) {
-        Merchant merchant = merchantMapper.selectByNo(normalizeMerchantNo(merchantNo));
+        Tenant tenant = spaceService.requireCurrentBusinessTenant();
+        Merchant merchant = merchantMapper.selectByNo(tenant.getId(),
+                normalizeMerchantNo(merchantNo));
         if (merchant == null) {
             throw new BizException(ErrorCode.NOT_FOUND, "商户不存在: " + merchantNo);
         }

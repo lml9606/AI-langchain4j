@@ -5,6 +5,7 @@
 
     <resultMap id="MerchantMap" type="com.example.langchain4j.business.merchant.Merchant">
         <id property="id" column="id"/>
+        <result property="tenantId" column="tenant_id"/>
         <result property="merchantNo" column="merchant_no"/>
         <result property="merchantName" column="merchant_name"/>
         <result property="ownerUserId" column="owner_user_id"/>
@@ -16,35 +17,36 @@
     </resultMap>
 
     <sql id="MerchantColumns">
-        id, merchant_no, merchant_name, owner_user_id, status,
+        id, tenant_id, merchant_no, merchant_name, owner_user_id, status,
         created_by, updated_by, created_at, updated_at
     </sql>
 
     <insert id="insert" parameterType="com.example.langchain4j.business.merchant.Merchant"
             useGeneratedKeys="true" keyProperty="id">
         INSERT INTO ai_merchant
-            (merchant_no, merchant_name, owner_user_id, status, created_by, updated_by)
+            (tenant_id, merchant_no, merchant_name, owner_user_id, status, created_by, updated_by)
         VALUES
-            (#{merchantNo}, #{merchantName}, #{ownerUserId}, #{status}, #{createdBy}, #{updatedBy})
+            (#{tenantId}, #{merchantNo}, #{merchantName}, #{ownerUserId}, #{status}, #{createdBy}, #{updatedBy})
         ON CONFLICT DO NOTHING
     </insert>
 
     <select id="selectByNo" resultMap="MerchantMap">
         SELECT <include refid="MerchantColumns"/>
         FROM ai_merchant
-        WHERE merchant_no = #{merchantNo}
+        WHERE tenant_id = #{tenantId} AND merchant_no = #{merchantNo}
     </select>
 
     <select id="selectByNoForUpdate" resultMap="MerchantMap">
         SELECT <include refid="MerchantColumns"/>
         FROM ai_merchant
-        WHERE merchant_no = #{merchantNo}
+        WHERE tenant_id = #{tenantId} AND merchant_no = #{merchantNo}
         FOR UPDATE
     </select>
 
     <select id="selectAll" resultMap="MerchantMap">
         SELECT <include refid="MerchantColumns"/>
         FROM ai_merchant
+        WHERE tenant_id = #{tenantId}
         ORDER BY created_at DESC, id DESC
     </select>
 
@@ -55,7 +57,7 @@
             status = #{status},
             updated_by = #{updatedBy},
             updated_at = now()
-        WHERE id = #{id}
+        WHERE id = #{id} AND tenant_id = #{tenantId}
     </update>
 
     <insert id="upsertSupportScope">

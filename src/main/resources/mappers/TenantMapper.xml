@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.langchain4j.space.TenantMapper">
+
+    <resultMap id="TenantMap" type="com.example.langchain4j.space.Tenant">
+        <id property="id" column="id"/>
+        <result property="tenantCode" column="tenant_code"/>
+        <result property="name" column="name"/>
+        <result property="spaceType" column="space_type"/>
+        <result property="ownerUserId" column="owner_user_id"/>
+        <result property="status" column="status"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <resultMap id="MemberMap" type="com.example.langchain4j.space.TenantMember">
+        <id property="id" column="id"/>
+        <result property="tenantId" column="tenant_id"/>
+        <result property="userId" column="user_id"/>
+        <result property="departmentId" column="department_id"/>
+        <result property="roleCode" column="role_code"/>
+        <result property="status" column="status"/>
+        <result property="joinedAt" column="joined_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <resultMap id="DepartmentMap" type="com.example.langchain4j.space.Department">
+        <id property="id" column="id"/>
+        <result property="tenantId" column="tenant_id"/>
+        <result property="parentId" column="parent_id"/>
+        <result property="deptCode" column="dept_code"/>
+        <result property="name" column="name"/>
+        <result property="status" column="status"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <insert id="insertTenant" parameterType="com.example.langchain4j.space.Tenant"
+            useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO ai_tenant (tenant_code, name, space_type, owner_user_id, status)
+        VALUES (#{tenantCode}, #{name}, #{spaceType}, #{ownerUserId}, #{status})
+        ON CONFLICT (tenant_code) DO NOTHING
+    </insert>
+
+    <select id="selectTenantById" resultMap="TenantMap">
+        SELECT id, tenant_code, name, space_type, owner_user_id, status, created_at, updated_at
+        FROM ai_tenant WHERE id = #{id}
+    </select>
+
+    <select id="selectTenantByCode" resultMap="TenantMap">
+        SELECT id, tenant_code, name, space_type, owner_user_id, status, created_at, updated_at
+        FROM ai_tenant WHERE tenant_code = #{tenantCode}
+    </select>
+
+    <select id="selectPersonalTenant" resultMap="TenantMap">
+        SELECT id, tenant_code, name, space_type, owner_user_id, status, created_at, updated_at
+        FROM ai_tenant
+        WHERE space_type = 'PERSONAL' AND owner_user_id = #{ownerUserId}
+    </select>
+
+    <select id="selectSpacesByUser" resultType="com.example.langchain4j.space.SpaceView">
+        SELECT t.tenant_code AS "tenantCode",
+               t.name AS "name",
+               t.space_type AS "spaceType",
+               CASE WHEN t.space_type = 'PERSONAL' THEN u.role ELSE m.role_code END AS "role",
+               m.department_id AS "departmentId"
+        FROM ai_tenant t
+        LEFT JOIN ai_tenant_member m
+               ON m.tenant_id = t.id AND m.user_id = #{userId} AND m.status = 'ACTIVE'
+        LEFT JOIN ai_user u ON u.username = #{userId}
+        WHERE t.status = 'ACTIVE'
+          AND (
+            (t.space_type = 'PERSONAL' AND t.owner_user_id = #{userId})
+            OR (t.space_type = 'BUSINESS' AND m.id IS NOT NULL)
+          )
+        ORDER BY CASE WHEN t.space_type = 'PERSONAL' THEN 0 ELSE 1 END, t.id
+    </select>
+
+    <select id="selectMember" resultMap="MemberMap">
+        SELECT id, tenant_id, user_id, department_id, role_code, status, joined_at, updated_at
+        FROM ai_tenant_member
+        WHERE tenant_id = #{tenantId} AND user_id = #{userId}
+    </select>
+
+    <insert id="insertMember">
+        INSERT INTO ai_tenant_member
+            (tenant_id, user_id, department_id, role_code, status, single_business_key)
+        VALUES
+            (#{tenantId}, #{userId}, #{departmentId}, #{roleCode}, 'ACTIVE', #{singleBusinessKey})
+        ON CONFLICT (tenant_id, user_id) DO NOTHING
+    </insert>
+
+    <select id="countOtherBusinessMembership" resultType="int">
+        SELECT count(*)
+        FROM ai_tenant_member m
+        JOIN ai_tenant t ON t.id = m.tenant_id
+        WHERE m.user_id = #{userId}
+          AND m.status = 'ACTIVE'
+          AND t.space_type = 'BUSINESS'
+          AND m.tenant_id &lt;&gt; #{tenantId}
+    </select>
+
+    <insert id="insertDepartment" parameterType="com.example.langchain4j.space.Department"
+            useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO ai_department (tenant_id, parent_id, dept_code, name, status)
+        VALUES (#{tenantId}, #{parentId}, #{deptCode}, #{name}, #{status})
+    </insert>
+
+    <select id="selectDepartment" resultMap="DepartmentMap">
+        SELECT id, tenant_id, parent_id, dept_code, name, status, created_at, updated_at
+        FROM ai_department WHERE id = #{id}
+    </select>
+
+    <select id="selectDepartments" resultMap="DepartmentMap">
+        SELECT id, tenant_id, parent_id, dept_code, name, status, created_at, updated_at
+        FROM ai_department
+        WHERE tenant_id = #{tenantId}
+        ORDER BY id
+    </select>
+</mapper>

@@ -34,4 +34,8 @@ public class ChatRequest {
      */
     @Size(max = 16, message = "visibility 长度不能超过 16")
     private String visibility;
+
+    /** 可选：用户在已安装技能中手动指定 Skill；为空时自动路由。 */
+    @Size(max = 64, message = "requestedSkillCode 长度不能超过 64")
+    private String requestedSkillCode;
 }

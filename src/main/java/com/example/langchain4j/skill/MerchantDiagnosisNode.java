@@ -29,16 +29,19 @@ import java.util.Map;
 public class MerchantDiagnosisNode implements NodeAction<WorkflowState> {
 
     private final SkillCatalog skillCatalog;
+    private final SkillLibraryService skillLibraryService;
     private final MerchantQuotaDiagnosisService diagnosisService;
     private final AgentProperties properties;
     private final AgentMetrics metrics;
 
     /** 注入 Skill 目录、诊断服务和展示上限配置。 */
     public MerchantDiagnosisNode(SkillCatalog skillCatalog,
+                                 SkillLibraryService skillLibraryService,
                                  MerchantQuotaDiagnosisService diagnosisService,
                                  AgentProperties properties,
                                  AgentMetrics metrics) {
         this.skillCatalog = skillCatalog;
+        this.skillLibraryService = skillLibraryService;
         this.diagnosisService = diagnosisService;
         this.properties = properties;
         this.metrics = metrics;
@@ -72,6 +75,7 @@ public class MerchantDiagnosisNode implements NodeAction<WorkflowState> {
             SkillRuntime runtime = skillCatalog.requireVersion(
                     state.skillCode(), state.skillVersionId());
             if (!runtime.allowsRole(UserContext.role())
+                    || !skillLibraryService.isInstalled(runtime)
                     || !runtime.allowsTool(SkillConstants.TOOL_DIAGNOSE_MERCHANT_QUOTA_USAGE)) {
                 return failedTrace(merchantNo, month, start,
                         "当前 Skill 不允许该角色或工具执行商户诊断", "SKILL_FORBIDDEN");

@@ -154,7 +154,9 @@ public class SkillCatalog {
                     "Skill manifest 无法解析: " + skill.getSkillCode(), e);
         }
         return new SkillRuntime(skill.getId(), skill.getSkillCode(), skill.getName(),
-                version.getId(), version.getVersion(), workflow, manifest, actual);
+                version.getId(), version.getVersion(), workflow, manifest, actual,
+                skill.getScopeType(), skill.getSpaceScope(),
+                skill.getOwnerTenantId(), skill.getOwnerUserId());
     }
 
     /**

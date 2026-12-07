@@ -71,10 +71,12 @@ public class MerchantQuotaDiagnosisService {
                                                  String merchantNo,
                                                  String month) {
         long start = System.currentTimeMillis();
+        Long auditTenantId = null;
         try {
             // 步骤1：先做商户授权，越权失败时不触碰任何业务数据。
             Merchant merchant = merchantService.requireAuthorizedMerchant(
                     merchantNo, operatorUserId, operatorRole);
+            auditTenantId = merchant.getTenantId();
             // 步骤2：所有业务查询均以商户 ownerUserId 为数据隔离条件。
             List<Enrollment> enrollments = enrollmentService.listByMonth(
                     merchant.getOwnerUserId(), month, QUERY_LIMIT);
@@ -86,7 +88,7 @@ public class MerchantQuotaDiagnosisService {
             MerchantQuotaDiagnosisResult result = buildResult(
                     merchant, month, enrollments, quotas, transactions, start);
             // 步骤4：敏感跨商户查询必须审计成功；审计不可写时 fail-closed。
-            audit(operatorUserId, operatorRole, conversationId, requestId,
+            audit(auditTenantId, operatorUserId, operatorRole, conversationId, requestId,
                     skillCode, skillVersion, merchantNo, month, result.summary(),
                     result.outcomeCode(), "", "", elapsed(start), true);
             log.info("[merchant-diagnosis] success, operator={}, merchant={}, month={}, "
@@ -95,13 +97,13 @@ public class MerchantQuotaDiagnosisService {
                     transactions.size(), result.outcomeCode(), elapsed(start));
             return result;
         } catch (BizException e) {
-            auditFailure(operatorUserId, operatorRole, conversationId, requestId,
+            auditFailure(auditTenantId, operatorUserId, operatorRole, conversationId, requestId,
                     skillCode, skillVersion, merchantNo, month, e, start);
             log.warn("[merchant-diagnosis] denied/failed, operator={}, merchant={}, month={}, "
                             + "code={}", operatorUserId, merchantNo, month, e.getCode());
             throw e;
         } catch (Exception e) {
-            auditFailure(operatorUserId, operatorRole, conversationId, requestId,
+            auditFailure(auditTenantId, operatorUserId, operatorRole, conversationId, requestId,
                     skillCode, skillVersion, merchantNo, month, e, start);
             log.error("[merchant-diagnosis] unexpected failure, operator={}, merchant={}, month={}",
                     operatorUserId, merchantNo, month, e);
@@ -232,11 +234,11 @@ public class MerchantQuotaDiagnosisService {
     }
 
     /** 写入成功审计；审计失败会向上抛出，避免敏感跨商户查询无记录。 */
-    private void audit(String operatorUserId, String operatorRole, String conversationId,
+    private void audit(Long tenantId, String operatorUserId, String operatorRole, String conversationId,
                        String requestId, String skillCode, Integer skillVersion,
                        String merchantNo, String month, String summary, String outcomeCode,
                        String errorCode, String errorMessage, long costMs, boolean success) {
-        MerchantDiagnosisAudit audit = baseAudit(operatorUserId, operatorRole, conversationId,
+        MerchantDiagnosisAudit audit = baseAudit(tenantId, operatorUserId, operatorRole, conversationId,
                 requestId, skillCode, skillVersion, merchantNo, month, costMs);
         audit.setSuccess(success);
         audit.setOutcomeCode(outcomeCode);
@@ -247,13 +249,13 @@ public class MerchantQuotaDiagnosisService {
     }
 
     /** 失败审计尽力写入；审计本身失败只记录日志，不覆盖原始业务异常。 */
-    private void auditFailure(String operatorUserId, String operatorRole, String conversationId,
+    private void auditFailure(Long tenantId, String operatorUserId, String operatorRole, String conversationId,
                               String requestId, String skillCode, Integer skillVersion,
                               String merchantNo, String month, Exception error, long start) {
         try {
             String code = error instanceof BizException biz
                     ? String.valueOf(biz.getCode()) : "INTERNAL_ERROR";
-            audit(operatorUserId, operatorRole, conversationId, requestId, skillCode,
+            audit(tenantId, operatorUserId, operatorRole, conversationId, requestId, skillCode,
                     skillVersion, merchantNo, month, "", "FAILED", code,
                     truncate(error.getMessage(), 500), elapsed(start), false);
         } catch (Exception auditError) {
@@ -263,11 +265,12 @@ public class MerchantQuotaDiagnosisService {
     }
 
     /** 构造审计公共字段，避免成功和失败分支字段漂移。 */
-    private MerchantDiagnosisAudit baseAudit(String operatorUserId, String operatorRole,
+    private MerchantDiagnosisAudit baseAudit(Long tenantId, String operatorUserId, String operatorRole,
                                              String conversationId, String requestId,
                                              String skillCode, Integer skillVersion,
                                              String merchantNo, String month, long costMs) {
         MerchantDiagnosisAudit audit = new MerchantDiagnosisAudit();
+        audit.setTenantId(tenantId);
         audit.setRequestId(requestId == null || requestId.isBlank() ? conversationId : requestId);
         audit.setOperatorUserId(operatorUserId);
         audit.setOperatorRole(operatorRole);

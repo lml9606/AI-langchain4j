@@ -3,11 +3,10 @@ package com.example.langchain4j.auth;
 import com.example.langchain4j.auth.dto.LoginRequest;
 import com.example.langchain4j.auth.dto.LoginResponse;
 import com.example.langchain4j.auth.dto.RegisterRequest;
-import com.example.langchain4j.auth.security.JwtUtil;
 import com.example.langchain4j.auth.security.UserRole;
+import com.example.langchain4j.space.SpaceService;
 import com.example.langchain4j.common.exception.BizException;
 import com.example.langchain4j.common.exception.ErrorCode;
-import com.example.langchain4j.config.AuthProperties;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -32,14 +31,12 @@ public class AuthService {
     private static final String DUMMY_PASSWORD_HASH = new BCryptPasswordEncoder().encode("dummy-password-placeholder");
 
     private final UserMapper userMapper;
-    private final JwtUtil jwtUtil;
-    private final AuthProperties properties;
+    private final SpaceService spaceService;
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
 
-    public AuthService(UserMapper userMapper, JwtUtil jwtUtil, AuthProperties properties) {
+    public AuthService(UserMapper userMapper, SpaceService spaceService) {
         this.userMapper = userMapper;
-        this.jwtUtil = jwtUtil;
-        this.properties = properties;
+        this.spaceService = spaceService;
     }
 
     /** 注册：用户名唯一性校验 + BCrypt 哈希落库 + 直接签发 Token（注册即登录，角色固定 USER） */
@@ -62,7 +59,7 @@ public class AuthService {
             throw new BizException(ErrorCode.USERNAME_TAKEN, "用户名已存在: " + username);
         }
         log.info("[auth] user registered, username={}", username);
-        return buildResponse(username, user.getRole());
+        return spaceService.loginPersonal(user);
     }
 
     /** 登录：BCrypt 比对（恒定时间，防时序侧信道），成功签发 JWT */
@@ -78,10 +75,6 @@ public class AuthService {
             throw new BizException(ErrorCode.INVALID_CREDENTIALS);
         }
         log.info("[auth] user logged in, username={}", username);
-        return buildResponse(username, user.getRole());
-    }
-
-    private LoginResponse buildResponse(String username, String role) {
-        return new LoginResponse(jwtUtil.issue(username, role), username, properties.getExpireHours(), role);
+        return spaceService.loginPersonal(user);
     }
 }

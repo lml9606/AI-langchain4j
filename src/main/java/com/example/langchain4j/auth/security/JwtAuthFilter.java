@@ -69,7 +69,8 @@ public class JwtAuthFilter extends OncePerRequestFilter {
             return;
         }
         AuthUser authUser = parsed.get();
-        UserContext.set(authUser.userId(), authUser.role());
+        UserContext.set(authUser.userId(), authUser.actorId(), authUser.role(),
+                authUser.tenantId(), authUser.spaceType());
         try {
             filterChain.doFilter(request, response);
         } finally {

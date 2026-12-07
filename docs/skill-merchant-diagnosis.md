@@ -42,6 +42,29 @@ UPDATE ai_user SET role = 'SUPPORT' WHERE username = '<客服登录名>';
 
 角色写入 JWT，变更后需重新登录。
 
+商户诊断 Skill 属于企业空间能力。用户需要：
+
+```text
+登录个人空间
+→ 切换到企业空间
+→ 从技能库安装已授权 Skill
+→ 才能参与自动路由
+```
+
+企业管理员可以把 Skill 授权给部门、角色或个人：
+
+```http
+POST /api/skills/merchant_quota_usage_diagnosis/grants
+Authorization: Bearer <BUSINESS_ADMIN_TOKEN>
+Content-Type: application/json
+
+{
+  "principalType": "DEPARTMENT",
+  "principalId": "12",
+  "enabled": true
+}
+```
+
 ## 3. 商户主数据
 
 ### 创建商户

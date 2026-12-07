@@ -15,13 +15,15 @@ public interface MerchantMapper {
     int insert(Merchant merchant);
 
     /** 按商户编号查询。 */
-    Merchant selectByNo(@Param("merchantNo") String merchantNo);
+    Merchant selectByNo(@Param("tenantId") long tenantId,
+                        @Param("merchantNo") String merchantNo);
 
     /** 按商户编号加行锁查询。 */
-    Merchant selectByNoForUpdate(@Param("merchantNo") String merchantNo);
+    Merchant selectByNoForUpdate(@Param("tenantId") long tenantId,
+                                 @Param("merchantNo") String merchantNo);
 
     /** 查询全部商户。 */
-    List<Merchant> selectAll();
+    List<Merchant> selectAll(@Param("tenantId") long tenantId);
 
     /** 更新展示名称、归属用户和状态。 */
     int update(Merchant merchant);

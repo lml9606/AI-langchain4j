@@ -2,6 +2,8 @@ package com.example.langchain4j.business.merchant;
 
 import com.example.langchain4j.auth.UserMapper;
 import com.example.langchain4j.common.exception.BizException;
+import com.example.langchain4j.space.SpaceService;
+import com.example.langchain4j.space.Tenant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -20,16 +22,26 @@ class MerchantServiceTest {
     private MerchantMapper merchantMapper;
     @Mock
     private UserMapper userMapper;
+    @Mock
+    private SpaceService spaceService;
 
     private MerchantService service;
     private Merchant merchant;
+    private Tenant tenant;
 
     /** 构造有效商户与真实授权服务。 */
     @BeforeEach
     void setUp() {
-        service = new MerchantService(merchantMapper, userMapper);
+        service = new MerchantService(merchantMapper, userMapper, spaceService);
+        tenant = new Tenant();
+        tenant.setId(1L);
+        tenant.setTenantCode("acme");
+        tenant.setSpaceType("BUSINESS");
+        tenant.setStatus("ACTIVE");
+        when(spaceService.requireCurrentBusinessTenant()).thenReturn(tenant);
         merchant = new Merchant();
         merchant.setId(1L);
+        merchant.setTenantId(1L);
         merchant.setMerchantNo("M001");
         merchant.setMerchantName("测试商户");
         merchant.setOwnerUserId("merchant-user");
@@ -39,7 +51,7 @@ class MerchantServiceTest {
     /** 管理员可以查询所有有效商户。 */
     @Test
     void adminCanQueryAnyActiveMerchant() {
-        when(merchantMapper.selectByNo("M001")).thenReturn(merchant);
+        when(merchantMapper.selectByNo(1L, "M001")).thenReturn(merchant);
 
         assertThat(service.requireAuthorizedMerchant("m001", "admin", "ADMIN"))
                 .isSameAs(merchant);
@@ -48,7 +60,7 @@ class MerchantServiceTest {
     /** 客服只有显式授权时才能查询。 */
     @Test
     void supportRequiresExplicitMerchantScope() {
-        when(merchantMapper.selectByNo("M001")).thenReturn(merchant);
+        when(merchantMapper.selectByNo(1L, "M001")).thenReturn(merchant);
         when(merchantMapper.countEnabledSupportScope("support-1", 1L)).thenReturn(1);
 
         assertThat(service.requireAuthorizedMerchant("M001", "support-1", "SUPPORT"))
@@ -58,7 +70,7 @@ class MerchantServiceTest {
     /** 未授权的客服必须被拒绝。 */
     @Test
     void unauthorizedSupportIsRejected() {
-        when(merchantMapper.selectByNo("M001")).thenReturn(merchant);
+        when(merchantMapper.selectByNo(1L, "M001")).thenReturn(merchant);
         when(merchantMapper.countEnabledSupportScope("support-1", 1L)).thenReturn(0);
 
         assertThatThrownBy(() ->
@@ -70,7 +82,7 @@ class MerchantServiceTest {
     /** 普通用户不能使用跨商户查询入口。 */
     @Test
     void normalUserCannotQueryMerchant() {
-        when(merchantMapper.selectByNo("M001")).thenReturn(merchant);
+        when(merchantMapper.selectByNo(1L, "M001")).thenReturn(merchant);
 
         assertThatThrownBy(() ->
                 service.requireAuthorizedMerchant("M001", "user-1", "USER"))
@@ -82,7 +94,7 @@ class MerchantServiceTest {
     @Test
     void disabledMerchantIsRejected() {
         merchant.setStatus("DISABLED");
-        when(merchantMapper.selectByNo("M001")).thenReturn(merchant);
+        when(merchantMapper.selectByNo(1L, "M001")).thenReturn(merchant);
 
         assertThatThrownBy(() ->
                 service.requireAuthorizedMerchant("M001", "admin", "ADMIN"))

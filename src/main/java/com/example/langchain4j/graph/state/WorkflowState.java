@@ -92,6 +92,10 @@ public class WorkflowState extends AgentState {
     public static final String DONE = "done";
     /** 当前用户 ID（服务层入图时注入；需要按用户隔离数据的节点使用） */
     public static final String USER_ID = "userId";
+    /** 当前空间编码；个人空间和企业空间数据隔离使用。 */
+    public static final String TENANT_ID = "tenantId";
+    /** 当前空间类型 PERSONAL/BUSINESS。 */
+    public static final String SPACE_TYPE = "spaceType";
     /** 当前会话 ID（服务层入图时注入；需要回写会话记录的节点使用） */
     public static final String CONVERSATION_ID = "conversationId";
     /** 回答模式（服务层归一后入图：auto/deep；deep 放宽检索候选数并强制完整质检） */
@@ -102,6 +106,8 @@ public class WorkflowState extends AgentState {
     public static final String TASK_OPERATION = "taskOperation";
     /** 当前请求选中的 Skill 编码；空串表示继续走原有通用助手链路。 */
     public static final String SKILL_CODE = "skillCode";
+    /** 用户从技能库手动指定的 Skill 编码；空串表示自动路由。 */
+    public static final String REQUESTED_SKILL_CODE = "requestedSkillCode";
     /** 当前 Skill 不可变版本主键，用于审计和 checkpoint 恢复。 */
     public static final String SKILL_VERSION_ID = "skillVersionId";
     /** 当前 Skill 展示版本号。 */
@@ -322,7 +328,7 @@ public class WorkflowState extends AgentState {
     private static Map<String, List<String>> domainFields() {
         Map<String, List<String>> domains = new LinkedHashMap<>();
         domains.put(SESSION, List.of(
-                USER_ID, CONVERSATION_ID, MODEL, ANSWER_MODE, VISIBILITY));
+                USER_ID, TENANT_ID, SPACE_TYPE, CONVERSATION_ID, MODEL, ANSWER_MODE, VISIBILITY));
         domains.put(INPUT, List.of(
                 QUERY, REWRITTEN_QUERY, HISTORY, SUMMARY, MEMORY));
         domains.put(QA, List.of(
@@ -337,7 +343,7 @@ public class WorkflowState extends AgentState {
                 TASK_PENDING_ACTION, TASK_CONFIRMATION_REQUIRED, TASK_CONFIRMATION_ID,
                 TASK_APPROVED, TASK_IDEMPOTENCY_KEY, TASK_PLAN));
         domains.put(SKILL, List.of(
-                SKILL_CODE, SKILL_VERSION_ID, SKILL_VERSION, SKILL_WORKFLOW_TYPE,
+                SKILL_CODE, REQUESTED_SKILL_CODE, SKILL_VERSION_ID, SKILL_VERSION, SKILL_WORKFLOW_TYPE,
                 SKILL_ROUTE_REASON, SKILL_MANIFEST_CHECKSUM));
         domains.put(REACT, List.of(
                 REACT_STEP, REACT_ACTION, REACT_HISTORY, REACT_DONE, REACT_STOP_REASON));
@@ -700,6 +706,16 @@ public class WorkflowState extends AgentState {
         return stateValue(USER_ID, "");
     }
 
+    /** 当前空间编码；旧 checkpoint 缺省为空串。 */
+    public String tenantId() {
+        return stateValue(TENANT_ID, "");
+    }
+
+    /** 当前空间类型；旧 checkpoint 缺省 PERSONAL。 */
+    public String spaceType() {
+        return stateValue(SPACE_TYPE, "PERSONAL");
+    }
+
     /** 当前会话 ID（服务层入图时注入）；缺省空串 */
     public String conversationId() {
         return stateValue(CONVERSATION_ID, "");
@@ -725,6 +741,11 @@ public class WorkflowState extends AgentState {
     /** 当前请求选中的 Skill 编码；未选择 Skill 时为空串。 */
     public String skillCode() {
         return stateValue(SKILL_CODE, "");
+    }
+
+    /** 用户手动指定的 Skill；空串表示由系统自动选择。 */
+    public String requestedSkillCode() {
+        return stateValue(REQUESTED_SKILL_CODE, "");
     }
 
     /** 当前 Skill 版本主键；未选择 Skill 或旧 checkpoint 缺字段时返回 null。 */

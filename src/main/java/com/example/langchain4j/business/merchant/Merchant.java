@@ -12,6 +12,8 @@ public class Merchant {
 
     /** 数据库主键。 */
     private Long id;
+    /** 所属企业空间。 */
+    private Long tenantId;
     /** 稳定商户编号。 */
     private String merchantNo;
     /** 展示名称。 */

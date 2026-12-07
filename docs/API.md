@@ -19,11 +19,33 @@
 
 错误码：`40101` 用户名或密码错误；`40902` 用户名已存在。
 
+登录/注册响应同时返回 `tenantId` 和 `spaceType`，默认进入个人空间。
+
+## 1.1 用户空间 `/api/spaces`
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/spaces` | 查询可进入的个人空间和企业空间 |
+| POST | `/api/spaces/switch` | `{tenantCode}` 切换空间并返回新 Token |
+
+个人空间使用原用户名为数据隔离主体；企业空间使用 `b:tenantCode:username`，因此会话、记忆和知识数据不会跨空间混用。
+
+## 1.2 企业空间管理 `/api/tenants`（需 ADMIN）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/api/tenants` | 平台管理员在个人空间创建企业 |
+| POST | `/api/tenants/departments` | 当前企业创建部门 |
+| GET | `/api/tenants/departments` | 查询当前企业部门 |
+| POST | `/api/tenants/members` | 添加企业成员并指定部门和角色 |
+
+第一阶段一个用户最多加入一个企业空间。
+
 ## 2. Agent 对话 `/api/agent`
 
 | 方法 | 路径 | 说明 | 关键入参 |
 |---|---|---|---|
-| POST | `/api/agent/chat` | 同步对话（invoke 全图） | `{conversationId?, query, model?, history?}` |
+| POST | `/api/agent/chat` | 同步对话（invoke 全图） | `{conversationId?, query, model?, requestedSkillCode?}` |
 | POST | `/api/agent/chat/stream` | 流式对话（SSE） | 同 chat |
 | POST | `/api/agent/confirm` | 确认/取消写操作（同一会话只允许一个待确认动作） | `{conversationId, confirmationId, approved}` |
 | POST | `/api/agent/resume` | 断点恢复（从最近 checkpoint 继续） | `{conversationId, query?}` |
@@ -31,6 +53,7 @@
 | GET | `/api/agent/conversation/{id}/messages` | 会话历史（默认 50 条，上限 200） | `?limit=50` |
 
 安全：会话归属校验（403 防水平越权）；身份以 Token 为准（服务端从 Authorization 头解析，请求体不携带用户 ID）。
+`requestedSkillCode` 可选；为空时系统从已安装 Skill 中自动路由，填写时只能使用当前空间已安装且有权限的 Skill。
 `confirm` 的 `approved=true` 表示执行、`false` 表示取消；响应 `data.business.success/errorCode/errorMessage` 表示业务动作结果。确认卡片生成时 `ai_task_run` 与每步 `ai_tool_execution` 均为 `PENDING`，确认后为 `RUNNING`，最终为 `SUCCEEDED/FAILED/PARTIAL_FAILED/CANCELLED`；Redis 仅保存带 TTL 的确认令牌，数据库台账保存写操作执行事实。`confirmationId` 同时作为运行 ID，步骤幂等键为 `confirmationId#stepNo`，重复确认不会重复修改业务数据。
 
 多步写：`data.pendingAction.steps` 展示完整计划；执行按步骤顺序进行，任一步失败即停止。响应 `business.errorCode=PARTIAL_FAILED` 表示前面步骤已提交、从失败步骤开始重试；用户再次确认同一 `confirmationId` 时，已完成步骤幂等重放，只重试失败步骤。
@@ -154,7 +177,18 @@ key 必须为 `PromptTemplates` 已声明常量名（如 `INTENT_PLAN_SYSTEM`）
 | POST | `/api/skills/{skillCode}/enable` | 恢复运行 |
 | POST | `/api/skills/{skillCode}/rollback/{version}` | 回滚到已发布版本 |
 
-首个生产 Skill 为 `merchant_quota_usage_diagnosis`，允许 `SUPPORT`/`ADMIN` 通过 `/api/agent/chat` 自动路由。详细调用和审计说明见 `docs/skill-merchant-diagnosis.md`。
+首个生产 Skill 为 `merchant_quota_usage_diagnosis`，允许 `SUPPORT`/`ADMIN` 通过 `/api/agent/chat` 自动路由。系统 Skill 的创建、发布、停用和回滚仅允许个人空间中的平台管理员；企业管理员使用授权接口把 Skill 分配给企业主体。详细调用和审计说明见 `docs/skill-merchant-diagnosis.md`。
+
+## 9. 技能库 `/api/skill-library`
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/skill-library` | 查询当前空间可安装 Skill 和安装状态 |
+| POST | `/api/skill-library/{skillCode}/install` | 安装到当前空间当前用户 |
+| DELETE | `/api/skill-library/{skillCode}/install` | 卸载但保留历史数据 |
+| POST | `/api/skills/{skillCode}/grants` | 企业管理员授权给用户、部门或角色 |
+
+自动路由只从“当前空间可用 + 已授权 + 已安装”的 Skill 中选择。个人空间允许自主安装可用 Skill；企业空间必须先获得部门、角色或个人授权。
 
 ## 通用错误码
 

@@ -199,6 +199,8 @@ public class AgentService {
         String model = modelRegistry.resolve(request.getModel());
         String answerMode = normalizeAnswerMode(request.getAnswerMode());
         String visibility = normalizeVisibility(request.getVisibility());
+        String requestedSkillCode = request.getRequestedSkillCode() == null
+                ? "" : request.getRequestedSkillCode().trim();
         String conversationId =
                 conversationService.ensureConversation(userId, request.getConversationId(), query);
         log.info("[agent] {} start, conversation={}, model={}, queryLength={}, answerMode={}, "
@@ -206,7 +208,7 @@ public class AgentService {
                 visibility);
         long deadlineMillis = start + Math.max(10, properties.getExecutionTimeoutSeconds()) * 1000L;
         return new TurnContext(userId, query, model, answerMode, visibility, conversationId,
-                start, deadlineMillis, mode);
+                start, deadlineMillis, mode, requestedSkillCode);
     }
 
     /**
@@ -288,7 +290,8 @@ public class AgentService {
         RunnableConfig config = RunnableConfig.builder().threadId(context.conversationId()).build();
         Map<String, Object> inputs = buildInputs(context.query(), turn.rewrite().rewritten(),
                 turn.history(), turn.summary(), turn.memory(), context.model(), context.userId(),
-                context.conversationId(), context.answerMode(), context.visibility());
+                context.conversationId(), context.answerMode(), context.visibility(),
+                context.requestedSkillCode());
         return executeGraphWithTimeout(agentGraph, inputs, config, context.conversationId(), graphStart);
     }
 
@@ -298,7 +301,8 @@ public class AgentService {
         RunnableConfig config = RunnableConfig.builder().threadId(context.conversationId()).build();
         Map<String, Object> inputs = buildInputs(context.query(), turn.rewrite().rewritten(),
                 turn.history(), turn.summary(), turn.memory(), context.model(), context.userId(),
-                context.conversationId(), context.answerMode(), context.visibility());
+                context.conversationId(), context.answerMode(), context.visibility(),
+                context.requestedSkillCode());
         return executeGraphWithStream(inputs, config, context.conversationId(), context.start(), sink);
     }
 
@@ -320,13 +324,15 @@ public class AgentService {
         meta.put("model", context.model());
         meta.put("answerMode", context.answerMode());
         meta.put("visibility", context.visibility());
+        meta.put("tenantId", UserContext.tenantId());
+        meta.put("spaceType", UserContext.spaceType());
         return meta;
     }
 
     /** 入口准备产物：两条链路共享，避免各拼一套参数。 */
     private record TurnContext(String userId, String query, String model, String answerMode,
                                String visibility, String conversationId, long start,
-                               long deadlineMillis, String mode) {
+                               long deadlineMillis, String mode, String requestedSkillCode) {
     }
 
     /** 一次执行的结果：response 为空表示被客户端取消。 */
@@ -921,6 +927,8 @@ public class AgentService {
                 toolTrace(state), state.taskClarify());
         response.setSkillCode(state.skillCode());
         response.setSkillVersion(state.skillVersion());
+        response.setTenantId(state.tenantId());
+        response.setSpaceType(state.spaceType());
         response.setBusinessData(state.taskData());
         response.setPendingAction(pendingAction(state));
         if (response.getPendingAction() != null) {
@@ -1065,14 +1073,23 @@ public class AgentService {
                                             List<Map<String, String>> history, String summary,
                                             String memory, String model, String userId,
                                             String conversationId, String answerMode,
-                                            String visibility) {
-        return Map.of(WorkflowState.QUERY, query, WorkflowState.MODEL, model,
-                WorkflowState.REWRITTEN_QUERY, rewritten == null ? "" : rewritten,
-                WorkflowState.HISTORY, history == null ? List.of() : history, WorkflowState.SUMMARY,
-                summary == null ? "" : summary, WorkflowState.MEMORY,
-                memory == null ? "" : memory, WorkflowState.USER_ID, userId,
-                WorkflowState.CONVERSATION_ID, conversationId, WorkflowState.ANSWER_MODE,
-                answerMode, WorkflowState.VISIBILITY, visibility);
+                                            String visibility, String requestedSkillCode) {
+        Map<String, Object> inputs = new LinkedHashMap<>();
+        inputs.put(WorkflowState.QUERY, query);
+        inputs.put(WorkflowState.MODEL, model);
+        inputs.put(WorkflowState.REWRITTEN_QUERY, rewritten == null ? "" : rewritten);
+        inputs.put(WorkflowState.HISTORY, history == null ? List.of() : history);
+        inputs.put(WorkflowState.SUMMARY, summary == null ? "" : summary);
+        inputs.put(WorkflowState.MEMORY, memory == null ? "" : memory);
+        inputs.put(WorkflowState.USER_ID, userId);
+        inputs.put(WorkflowState.TENANT_ID, UserContext.tenantId());
+        inputs.put(WorkflowState.SPACE_TYPE, UserContext.spaceType());
+        inputs.put(WorkflowState.CONVERSATION_ID, conversationId);
+        inputs.put(WorkflowState.ANSWER_MODE, answerMode);
+        inputs.put(WorkflowState.VISIBILITY, visibility);
+        inputs.put(WorkflowState.REQUESTED_SKILL_CODE,
+                requestedSkillCode == null ? "" : requestedSkillCode);
+        return inputs;
     }
 
     /**

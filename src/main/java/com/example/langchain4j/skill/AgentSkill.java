@@ -22,6 +22,14 @@ public class AgentSkill {
     private String description;
     /** ACTIVE / DISABLED / DEPRECATED。 */
     private String runtimeStatus;
+    /** SYSTEM / TENANT / PERSONAL。 */
+    private String scopeType;
+    /** PERSONAL / BUSINESS / ALL。 */
+    private String spaceScope;
+    /** 企业 Skill 所有者租户。 */
+    private Long ownerTenantId;
+    /** 个人 Skill 所有者用户。 */
+    private String ownerUserId;
     /** 当前生效版本主键，可为空。 */
     private Long currentVersionId;
     /** 当前生效版本号，可为空。 */

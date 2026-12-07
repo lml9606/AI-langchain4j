@@ -7,11 +7,11 @@
             parameterType="com.example.langchain4j.business.merchant.MerchantDiagnosisAudit"
             useGeneratedKeys="true" keyProperty="id">
         INSERT INTO ai_merchant_diagnosis_audit
-            (request_id, operator_user_id, operator_role, conversation_id,
+            (tenant_id, request_id, operator_user_id, operator_role, conversation_id,
              skill_code, skill_version, merchant_no, month, success,
              outcome_code, summary, error_code, error_message, duration_ms)
         VALUES
-            (#{requestId}, #{operatorUserId}, #{operatorRole}, #{conversationId},
+            (#{tenantId}, #{requestId}, #{operatorUserId}, #{operatorRole}, #{conversationId},
              #{skillCode}, #{skillVersion}, #{merchantNo}, #{month}, #{success},
              #{outcomeCode}, #{summary}, #{errorCode}, #{errorMessage}, #{durationMs})
     </insert>

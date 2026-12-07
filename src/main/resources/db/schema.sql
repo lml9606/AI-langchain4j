@@ -18,6 +18,56 @@ CREATE TABLE IF NOT EXISTS ai_user (
 -- 存量库迁移：旧表补 role 列（幂等；新库 CREATE 已含该列，此处自动跳过）
 ALTER TABLE ai_user ADD COLUMN IF NOT EXISTS role VARCHAR(16) NOT NULL DEFAULT 'USER';
 
+-- ============================================================
+-- 空间与权限：每个用户一个 PERSONAL 空间，第一阶段最多加入一个 BUSINESS 空间
+-- ============================================================
+CREATE TABLE IF NOT EXISTS ai_tenant (
+    id            BIGSERIAL PRIMARY KEY,
+    tenant_code   VARCHAR(64) NOT NULL UNIQUE,
+    name          VARCHAR(128) NOT NULL,
+    space_type    VARCHAR(16) NOT NULL,
+    owner_user_id VARCHAR(64),
+    status        VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT ck_tenant_space_type CHECK (space_type IN ('PERSONAL', 'BUSINESS')),
+    CONSTRAINT ck_tenant_status CHECK (status IN ('ACTIVE', 'DISABLED'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_tenant_personal_owner
+    ON ai_tenant (owner_user_id) WHERE space_type = 'PERSONAL';
+
+CREATE TABLE IF NOT EXISTS ai_department (
+    id          BIGSERIAL PRIMARY KEY,
+    tenant_id   BIGINT NOT NULL REFERENCES ai_tenant(id),
+    parent_id   BIGINT REFERENCES ai_department(id),
+    dept_code   VARCHAR(64) NOT NULL,
+    name        VARCHAR(128) NOT NULL,
+    status      VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uk_department_code UNIQUE (tenant_id, dept_code),
+    CONSTRAINT ck_department_status CHECK (status IN ('ACTIVE', 'DISABLED'))
+);
+CREATE INDEX IF NOT EXISTS idx_department_tenant ON ai_department (tenant_id, parent_id);
+
+CREATE TABLE IF NOT EXISTS ai_tenant_member (
+    id                  BIGSERIAL PRIMARY KEY,
+    tenant_id           BIGINT NOT NULL REFERENCES ai_tenant(id),
+    user_id             VARCHAR(64) NOT NULL,
+    department_id       BIGINT REFERENCES ai_department(id),
+    role_code           VARCHAR(16) NOT NULL DEFAULT 'USER',
+    status              VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
+    single_business_key VARCHAR(64),
+    joined_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uk_tenant_member UNIQUE (tenant_id, user_id),
+    CONSTRAINT ck_tenant_member_role CHECK (role_code IN ('USER', 'SUPPORT', 'ADMIN')),
+    CONSTRAINT ck_tenant_member_status CHECK (status IN ('ACTIVE', 'DISABLED'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_tenant_member_single_business
+    ON ai_tenant_member (single_business_key) WHERE single_business_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_tenant_member_user ON ai_tenant_member (user_id, status);
+
 -- 会话表
 CREATE TABLE IF NOT EXISTS ai_conversation (
     id              BIGSERIAL PRIMARY KEY,
@@ -414,7 +464,15 @@ CREATE TABLE IF NOT EXISTS ai_skill (
     CONSTRAINT ck_skill_runtime_status
         CHECK (runtime_status IN ('ACTIVE', 'DISABLED', 'DEPRECATED'))
 );
+ALTER TABLE ai_skill ADD COLUMN IF NOT EXISTS scope_type VARCHAR(16) NOT NULL DEFAULT 'SYSTEM';
+ALTER TABLE ai_skill ADD COLUMN IF NOT EXISTS space_scope VARCHAR(16) NOT NULL DEFAULT 'BUSINESS';
+ALTER TABLE ai_skill ADD COLUMN IF NOT EXISTS owner_tenant_id BIGINT;
+ALTER TABLE ai_skill ADD COLUMN IF NOT EXISTS owner_user_id VARCHAR(64);
 CREATE INDEX IF NOT EXISTS idx_skill_runtime_status ON ai_skill (runtime_status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_skill_scope
+    ON ai_skill (scope_type, owner_tenant_id, owner_user_id);
+CREATE INDEX IF NOT EXISTS idx_skill_space_scope
+    ON ai_skill (space_scope, runtime_status);
 
 -- 不可变 Skill 版本。manifest_json 使用 TEXT 保存原始规范化文本，checksum 可逐字复算。
 CREATE TABLE IF NOT EXISTS ai_skill_version (
@@ -474,12 +532,48 @@ CREATE INDEX IF NOT EXISTS idx_skill_audit_skill ON ai_skill_audit (skill_id, cr
 CREATE UNIQUE INDEX IF NOT EXISTS uk_skill_audit_idempotency
     ON ai_skill_audit (idempotency_key) WHERE idempotency_key IS NOT NULL;
 
+-- 企业 Skill 授权：可以授权给部门、角色或个人。
+CREATE TABLE IF NOT EXISTS ai_skill_grant (
+    id             BIGSERIAL PRIMARY KEY,
+    tenant_id      BIGINT NOT NULL REFERENCES ai_tenant(id),
+    skill_id       BIGINT NOT NULL REFERENCES ai_skill(id),
+    principal_type VARCHAR(16) NOT NULL,
+    principal_id   VARCHAR(64) NOT NULL,
+    status         VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
+    expires_at     TIMESTAMPTZ,
+    granted_by     VARCHAR(64) NOT NULL,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uk_skill_grant UNIQUE (tenant_id, skill_id, principal_type, principal_id),
+    CONSTRAINT ck_skill_grant_principal CHECK (principal_type IN ('USER', 'DEPARTMENT', 'ROLE')),
+    CONSTRAINT ck_skill_grant_status CHECK (status IN ('ACTIVE', 'DISABLED'))
+);
+CREATE INDEX IF NOT EXISTS idx_skill_grant_lookup
+    ON ai_skill_grant (tenant_id, principal_type, principal_id, status);
+
+-- 用户在当前空间中的 Skill 安装状态；安装不复制 Skill 实现。
+CREATE TABLE IF NOT EXISTS ai_skill_install (
+    id                BIGSERIAL PRIMARY KEY,
+    tenant_id         BIGINT NOT NULL REFERENCES ai_tenant(id),
+    user_subject      VARCHAR(160) NOT NULL,
+    skill_id          BIGINT NOT NULL REFERENCES ai_skill(id),
+    installed_version INTEGER NOT NULL,
+    status            VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
+    installed_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uk_skill_install UNIQUE (tenant_id, user_subject, skill_id),
+    CONSTRAINT ck_skill_install_status CHECK (status IN ('ACTIVE', 'DISABLED'))
+);
+CREATE INDEX IF NOT EXISTS idx_skill_install_subject
+    ON ai_skill_install (tenant_id, user_subject, status);
+
 -- 商户主数据：商户编号稳定，owner_user_id 关联当前报名/额度数据归属。
 CREATE TABLE IF NOT EXISTS ai_merchant (
     id            BIGSERIAL PRIMARY KEY,
-    merchant_no   VARCHAR(64) NOT NULL UNIQUE,
+    tenant_id     BIGINT,
+    merchant_no   VARCHAR(64) NOT NULL,
     merchant_name VARCHAR(128) NOT NULL,
-    owner_user_id VARCHAR(64) NOT NULL UNIQUE,
+    owner_user_id VARCHAR(64) NOT NULL,
     status        VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
     created_by    VARCHAR(64) NOT NULL,
     updated_by    VARCHAR(64) NOT NULL,
@@ -487,6 +581,13 @@ CREATE TABLE IF NOT EXISTS ai_merchant (
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT ck_merchant_status CHECK (status IN ('ACTIVE', 'DISABLED'))
 );
+ALTER TABLE ai_merchant ADD COLUMN IF NOT EXISTS tenant_id BIGINT;
+ALTER TABLE ai_merchant DROP CONSTRAINT IF EXISTS ai_merchant_merchant_no_key;
+ALTER TABLE ai_merchant DROP CONSTRAINT IF EXISTS ai_merchant_owner_user_id_key;
+CREATE UNIQUE INDEX IF NOT EXISTS uk_merchant_tenant_no
+    ON ai_merchant (tenant_id, merchant_no) WHERE tenant_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uk_merchant_tenant_owner
+    ON ai_merchant (tenant_id, owner_user_id) WHERE tenant_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_merchant_status ON ai_merchant (status, merchant_no);
 
 -- 客服商户授权：SUPPORT 只能查询这里明确授权的商户，ADMIN 不受该表限制。
@@ -506,6 +607,7 @@ CREATE INDEX IF NOT EXISTS idx_support_scope_merchant
 CREATE TABLE IF NOT EXISTS ai_merchant_diagnosis_audit (
     id               BIGSERIAL PRIMARY KEY,
     request_id       VARCHAR(128) NOT NULL,
+    tenant_id        BIGINT,
     operator_user_id VARCHAR(64)  NOT NULL,
     operator_role    VARCHAR(16)  NOT NULL,
     conversation_id  VARCHAR(64)  NOT NULL,
@@ -521,6 +623,7 @@ CREATE TABLE IF NOT EXISTS ai_merchant_diagnosis_audit (
     duration_ms      BIGINT       NOT NULL DEFAULT 0,
     created_at       TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
+ALTER TABLE ai_merchant_diagnosis_audit ADD COLUMN IF NOT EXISTS tenant_id BIGINT;
 CREATE INDEX IF NOT EXISTS idx_merchant_diagnosis_operator
     ON ai_merchant_diagnosis_audit (operator_user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_merchant_diagnosis_merchant

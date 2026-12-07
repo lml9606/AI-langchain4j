@@ -11,6 +11,8 @@ import java.time.OffsetDateTime;
 public class MerchantDiagnosisAudit {
 
     private Long id;
+    /** 所属企业空间。 */
+    private Long tenantId;
     /** 请求关联 ID。 */
     private String requestId;
     /** 操作客服或管理员。 */

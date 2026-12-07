@@ -44,8 +44,9 @@ public class ContextPropagationConfig {
         return registry;
     }
 
-    /** 用户上下文的不可变快照；两个字段必须一起传播，避免只带用户不带角色。 */
-    private record UserSnapshot(String userId, String role) {
+    /** 用户空间上下文的不可变快照；所有字段必须一起传播，避免空间身份半更新。 */
+    private record UserSnapshot(String subjectId, String actorId, String role,
+                                String tenantId, String spaceType) {
     }
 
     /**
@@ -66,8 +67,12 @@ public class ContextPropagationConfig {
         @Override
         public UserSnapshot getValue() {
             String userId = UserContext.get();
+            String actorId = UserContext.actorId();
             String role = UserContext.role();
-            return userId == null && role == null ? null : new UserSnapshot(userId, role);
+            String tenantId = UserContext.tenantId();
+            String spaceType = UserContext.spaceType();
+            return userId == null && role == null ? null
+                    : new UserSnapshot(userId, actorId, role, tenantId, spaceType);
         }
 
         @Override
@@ -75,7 +80,8 @@ public class ContextPropagationConfig {
             if (value == null) {
                 UserContext.clear();
             } else {
-                UserContext.set(value.userId(), value.role());
+                UserContext.set(value.subjectId(), value.actorId(), value.role(),
+                        value.tenantId(), value.spaceType());
             }
         }
 

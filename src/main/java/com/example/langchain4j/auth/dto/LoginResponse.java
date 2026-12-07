@@ -11,5 +11,9 @@ public record LoginResponse(
         /** Token 有效期（小时） */
         int expireHours,
         /** 角色（USER / ADMIN；前端据此控制管理入口显隐，后端以拦截器为准） */
-        String role) {
+        String role,
+        /** 当前空间编码。 */
+        String tenantId,
+        /** PERSONAL / BUSINESS。 */
+        String spaceType) {
 }

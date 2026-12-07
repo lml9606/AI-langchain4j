@@ -12,7 +12,11 @@ public record SkillRuntime(long skillId,
                            int version,
                            SkillWorkflowType workflowType,
                            SkillManifest manifest,
-                           String checksum) {
+                           String checksum,
+                           String scopeType,
+                           String spaceScope,
+                           Long ownerTenantId,
+                           String ownerUserId) {
 
     /**
      * 判断当前清单是否允许指定角色使用。

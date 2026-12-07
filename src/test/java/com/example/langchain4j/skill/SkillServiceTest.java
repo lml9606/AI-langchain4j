@@ -2,6 +2,8 @@ package com.example.langchain4j.skill;
 
 import com.example.langchain4j.common.exception.BizException;
 import com.example.langchain4j.common.util.JsonUtil;
+import com.example.langchain4j.auth.security.UserContext;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -36,12 +38,19 @@ class SkillServiceTest {
     /** 构造已存在 Skill 和发布服务。 */
     @BeforeEach
     void setUp() {
+        UserContext.set("admin", "ADMIN");
         service = new SkillService(skillMapper, skillCatalog);
         skill = new AgentSkill();
         skill.setId(1L);
         skill.setSkillCode(SkillConstants.MERCHANT_QUOTA_USAGE_DIAGNOSIS);
         skill.setRuntimeStatus("ACTIVE");
         when(skillMapper.selectByCodeForUpdate(skill.getSkillCode())).thenReturn(skill);
+    }
+
+    /** 清理平台管理员线程上下文。 */
+    @AfterEach
+    void tearDown() {
+        UserContext.clear();
     }
 
     /** 未注册或非白名单工具必须在发布前拒绝，不能进入数据库。 */

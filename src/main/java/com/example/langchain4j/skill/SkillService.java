@@ -3,6 +3,9 @@ package com.example.langchain4j.skill;
 import com.example.langchain4j.common.exception.BizException;
 import com.example.langchain4j.common.exception.ErrorCode;
 import com.example.langchain4j.common.util.JsonUtil;
+import com.example.langchain4j.auth.security.UserContext;
+import com.example.langchain4j.auth.security.UserRole;
+import com.example.langchain4j.space.SpaceType;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -62,12 +65,15 @@ public class SkillService {
      */
     @Transactional(rollbackFor = Exception.class)
     public AgentSkill create(SkillCreateRequest request, String operator) {
+        requirePlatformAdmin();
         String code = request.skillCode().trim().toLowerCase(Locale.ROOT);
         AgentSkill skill = new AgentSkill();
         skill.setSkillCode(code);
         skill.setName(request.name().trim());
         skill.setDescription(request.description() == null ? "" : request.description().trim());
         skill.setRuntimeStatus("ACTIVE");
+        skill.setScopeType("SYSTEM");
+        skill.setSpaceScope("BUSINESS");
         skill.setCreatedBy(operator);
         skill.setUpdatedBy(operator);
         if (skillMapper.insertSkill(skill) == 0) {
@@ -101,6 +107,7 @@ public class SkillService {
     @Transactional(rollbackFor = Exception.class)
     public AgentSkillVersion publish(String skillCode, SkillPublishRequest request,
                                      String operator, String idempotencyKey) {
+        requirePlatformAdmin();
         AgentSkill skill = requireSkillForUpdate(skillCode);
         String key = idempotencyKey == null || idempotencyKey.isBlank()
                 ? null : idempotencyKey.trim();
@@ -154,6 +161,7 @@ public class SkillService {
      */
     @Transactional(rollbackFor = Exception.class)
     public AgentSkill disable(String skillCode, String reason, String operator) {
+        requirePlatformAdmin();
         AgentSkill skill = requireSkillForUpdate(skillCode);
         if (skillMapper.updateRuntimeStatus(skill.getId(), "DISABLED", operator) == 0) {
             throw new BizException(ErrorCode.NOT_FOUND, "Skill 不存在: " + skillCode);
@@ -167,6 +175,7 @@ public class SkillService {
     /** 能力：恢复整个 Skill 运行。 */
     @Transactional(rollbackFor = Exception.class)
     public AgentSkill enable(String skillCode, String reason, String operator) {
+        requirePlatformAdmin();
         AgentSkill skill = requireSkillForUpdate(skillCode);
         if (skillMapper.updateRuntimeStatus(skill.getId(), "ACTIVE", operator) == 0) {
             throw new BizException(ErrorCode.NOT_FOUND, "Skill 不存在: " + skillCode);
@@ -182,6 +191,7 @@ public class SkillService {
      */
     @Transactional(rollbackFor = Exception.class)
     public AgentSkill rollback(String skillCode, int versionNo, String reason, String operator) {
+        requirePlatformAdmin();
         AgentSkill skill = requireSkillForUpdate(skillCode);
         AgentSkillVersion target = skillMapper.selectVersion(skill.getId(), versionNo);
         if (target == null || !"PUBLISHED".equals(target.getStatus())) {
@@ -207,10 +217,9 @@ public class SkillService {
         if (workflow == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "未注册的 workflowType");
         }
-        if (workflow != SkillWorkflowType.MERCHANT_QUOTA_DIAGNOSIS
-                || !SkillConstants.MERCHANT_QUOTA_USAGE_DIAGNOSIS.equals(skill.getSkillCode())) {
+        if (workflow != SkillWorkflowType.MERCHANT_QUOTA_DIAGNOSIS) {
             throw new BizException(ErrorCode.BAD_REQUEST,
-                    "当前版本只支持 merchant_quota_usage_diagnosis 工作流");
+                    "当前版本只支持 MERCHANT_QUOTA_DIAGNOSIS 工作流");
         }
         List<String> roles = request.allowedRoles().stream()
                 .filter(value -> value != null && !value.isBlank())
@@ -288,5 +297,13 @@ public class SkillService {
     /** 操作原因为空时写稳定默认值。 */
     private String safeReason(String reason) {
         return reason == null || reason.isBlank() ? "未填写原因" : reason.trim();
+    }
+
+    /** 系统 Skill 目录只允许个人空间中的平台管理员变更。 */
+    private void requirePlatformAdmin() {
+        if (!SpaceType.PERSONAL.name().equals(UserContext.spaceType())
+                || !UserRole.ADMIN.name().equals(UserContext.role())) {
+            throw new BizException(ErrorCode.FORBIDDEN, "系统 Skill 仅平台管理员可维护");
+        }
     }
 }

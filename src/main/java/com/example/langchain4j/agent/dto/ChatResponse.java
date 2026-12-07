@@ -20,6 +20,10 @@ public class ChatResponse extends BaseResponse {
     private String skillCode = "";
     /** 本次使用的 Skill 版本；未命中 Skill 时为 null。 */
     private Integer skillVersion;
+    /** 当前会话空间编码。 */
+    private String tenantId = "";
+    /** 当前空间类型。 */
+    private String spaceType = "PERSONAL";
     /** 最终回答（保证非空，兜底路径也返回降级答案） */
     private String result;
     /** 是否走了兜底节点（业务可据此提示降级） */

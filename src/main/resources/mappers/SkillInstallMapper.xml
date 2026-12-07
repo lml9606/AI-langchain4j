@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.langchain4j.skill.SkillInstallMapper">
+
+    <insert id="upsertInstall">
+        INSERT INTO ai_skill_install
+            (tenant_id, user_subject, skill_id, installed_version, status)
+        VALUES
+            (#{tenantId}, #{userSubject}, #{skillId}, #{version}, 'ACTIVE')
+        ON CONFLICT (tenant_id, user_subject, skill_id)
+        DO UPDATE SET installed_version = EXCLUDED.installed_version,
+                      status = 'ACTIVE',
+                      updated_at = now()
+    </insert>
+
+    <update id="setInstallStatus">
+        UPDATE ai_skill_install
+        SET status = #{status}, updated_at = now()
+        WHERE tenant_id = #{tenantId}
+          AND user_subject = #{userSubject}
+          AND skill_id = #{skillId}
+    </update>
+
+    <select id="selectActiveSkillIds" resultType="java.lang.Long">
+        SELECT skill_id
+        FROM ai_skill_install
+        WHERE tenant_id = #{tenantId}
+          AND user_subject = #{userSubject}
+          AND status = 'ACTIVE'
+    </select>
+</mapper>

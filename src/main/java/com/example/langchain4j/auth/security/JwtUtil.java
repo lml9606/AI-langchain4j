@@ -27,6 +27,9 @@ import javax.crypto.SecretKey;
 public class JwtUtil {
 
     private static final String ROLE_CLAIM = "role";
+    private static final String ACTOR_CLAIM = "actor";
+    private static final String TENANT_CLAIM = "tenant";
+    private static final String SPACE_CLAIM = "spaceType";
 
     private final SecretKey key;
     private final int expireHours;
@@ -39,10 +42,28 @@ public class JwtUtil {
 
     /** 为指定用户签发 Token（携带角色，供 RBAC 授权校验） */
     public String issue(String userId, String role) {
+        return issue(userId, userId, role, "personal:" + userId, "PERSONAL");
+    }
+
+    /**
+     * 为指定空间签发 Token。
+     *
+     * @param subjectId 业务数据隔离主体
+     * @param actorId 真实登录账号
+     * @param role 当前空间生效角色
+     * @param tenantCode 当前空间编码
+     * @param spaceType PERSONAL/BUSINESS
+     * @return 签名 Token
+     */
+    public String issue(String subjectId, String actorId, String role,
+                        String tenantCode, String spaceType) {
         Instant now = Instant.now();
         return Jwts.builder()
-                .subject(userId)
+                .subject(subjectId)
+                .claim(ACTOR_CLAIM, actorId)
                 .claim(ROLE_CLAIM, role)
+                .claim(TENANT_CLAIM, tenantCode)
+                .claim(SPACE_CLAIM, spaceType)
                 .issuedAt(Date.from(now))
                 .expiration(Date.from(now.plus(expireHours, ChronoUnit.HOURS)))
                 .signWith(key)
@@ -69,7 +90,15 @@ public class JwtUtil {
             if (subject == null || subject.isBlank() || role == null || role.isBlank()) {
                 return Optional.empty();
             }
-            return Optional.of(new AuthUser(subject, role));
+            String actor = claims.get(ACTOR_CLAIM, String.class);
+            String tenant = claims.get(TENANT_CLAIM, String.class);
+            String spaceType = claims.get(SPACE_CLAIM, String.class);
+            return Optional.of(new AuthUser(
+                    subject,
+                    actor == null || actor.isBlank() ? subject : actor,
+                    role,
+                    tenant == null || tenant.isBlank() ? "personal:" + subject : tenant,
+                    spaceType == null || spaceType.isBlank() ? "PERSONAL" : spaceType));
         } catch (JwtException | IllegalArgumentException e) {
             return Optional.empty();
         }

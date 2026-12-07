@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.langchain4j.skill.SkillGrantMapper">
+
+    <insert id="upsertGrant">
+        INSERT INTO ai_skill_grant
+            (tenant_id, skill_id, principal_type, principal_id, status, granted_by)
+        VALUES
+            (#{tenantId}, #{skillId}, #{principalType}, #{principalId},
+             CASE WHEN #{enabled} THEN 'ACTIVE' ELSE 'DISABLED' END, #{grantedBy})
+        ON CONFLICT (tenant_id, skill_id, principal_type, principal_id)
+        DO UPDATE SET status = EXCLUDED.status,
+                      granted_by = EXCLUDED.granted_by,
+                      updated_at = now()
+    </insert>
+
+    <select id="selectGrantedSkillIds" resultType="java.lang.Long">
+        SELECT DISTINCT g.skill_id
+        FROM ai_skill_grant g
+        WHERE g.tenant_id = #{tenantId}
+          AND g.status = 'ACTIVE'
+          AND (g.expires_at IS NULL OR g.expires_at &gt; now())
+          AND (
+            (g.principal_type = 'USER' AND g.principal_id = #{userId})
+            OR (g.principal_type = 'ROLE' AND g.principal_id = #{roleCode})
+            <if test="departmentId != null">
+              OR (g.principal_type = 'DEPARTMENT'
+                  AND g.principal_id = CAST(#{departmentId} AS VARCHAR))
+            </if>
+          )
+    </select>
+</mapper>

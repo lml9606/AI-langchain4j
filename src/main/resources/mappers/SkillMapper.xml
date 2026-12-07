@@ -9,6 +9,10 @@
         <result property="name" column="name"/>
         <result property="description" column="description"/>
         <result property="runtimeStatus" column="runtime_status"/>
+        <result property="scopeType" column="scope_type"/>
+        <result property="spaceScope" column="space_scope"/>
+        <result property="ownerTenantId" column="owner_tenant_id"/>
+        <result property="ownerUserId" column="owner_user_id"/>
         <result property="currentVersionId" column="current_version_id"/>
         <result property="currentVersion" column="current_version"/>
         <result property="createdBy" column="created_by"/>
@@ -44,7 +48,8 @@
     </resultMap>
 
     <sql id="SkillColumns">
-        id, skill_code, name, description, runtime_status, current_version_id,
+        id, skill_code, name, description, runtime_status, scope_type, space_scope,
+        owner_tenant_id, owner_user_id, current_version_id,
         current_version, created_by, updated_by, created_at, updated_at
     </sql>
 
@@ -75,9 +80,11 @@
     <insert id="insertSkill" parameterType="com.example.langchain4j.skill.AgentSkill"
             useGeneratedKeys="true" keyProperty="id">
         INSERT INTO ai_skill
-            (skill_code, name, description, runtime_status, created_by, updated_by)
+            (skill_code, name, description, runtime_status, scope_type, space_scope,
+             owner_tenant_id, owner_user_id, created_by, updated_by)
         VALUES
-            (#{skillCode}, #{name}, #{description}, #{runtimeStatus}, #{createdBy}, #{updatedBy})
+            (#{skillCode}, #{name}, #{description}, #{runtimeStatus},
+             #{scopeType}, #{spaceScope}, #{ownerTenantId}, #{ownerUserId}, #{createdBy}, #{updatedBy})
         ON CONFLICT (skill_code) DO NOTHING
     </insert>
 

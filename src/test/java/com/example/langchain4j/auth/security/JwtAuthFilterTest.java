@@ -72,10 +72,14 @@ class JwtAuthFilterTest {
         when(request.getRequestURI()).thenReturn("/api/agent/chat");
         when(request.getHeader("Authorization")).thenReturn("Bearer valid-token");
         when(jwtUtil.parse("valid-token"))
-                .thenReturn(Optional.of(new AuthUser("alice", "USER")));
+                .thenReturn(Optional.of(new AuthUser(
+                        "b:acme:alice", "alice", "USER", "acme", "BUSINESS")));
         doAnswer(invocation -> {
-            assertThat(UserContext.get()).isEqualTo("alice");
+            assertThat(UserContext.get()).isEqualTo("b:acme:alice");
+            assertThat(UserContext.actorId()).isEqualTo("alice");
             assertThat(UserContext.role()).isEqualTo("USER");
+            assertThat(UserContext.tenantId()).isEqualTo("acme");
+            assertThat(UserContext.spaceType()).isEqualTo("BUSINESS");
             return null;
         }).when(chain).doFilter(request, response);
 

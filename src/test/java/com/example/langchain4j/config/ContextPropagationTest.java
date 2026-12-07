@@ -35,7 +35,7 @@ class ContextPropagationTest {
         ContextRegistry registry = new ContextPropagationConfig()
                 .contextRegistry(ObservationRegistry.create());
 
-        UserContext.set("user-1", "ADMIN");
+        UserContext.set("b:acme:user-1", "user-1", "ADMIN", "acme", "BUSINESS");
         MDC.put("traceId", "trc-test-1");
         ContextSnapshot snapshot = ContextSnapshot.captureAll(registry);
 
@@ -46,8 +46,11 @@ class ContextPropagationTest {
         ExecutorService pool = Executors.newSingleThreadExecutor();
         try {
             Future<String> future = pool.submit(snapshot.wrap(
-                    () -> UserContext.get() + "|" + UserContext.role() + "|" + MDC.get("traceId")));
-            assertThat(future.get()).isEqualTo("user-1|ADMIN|trc-test-1");
+                    () -> UserContext.get() + "|" + UserContext.actorId() + "|"
+                            + UserContext.role() + "|" + UserContext.tenantId() + "|"
+                            + UserContext.spaceType() + "|" + MDC.get("traceId")));
+            assertThat(future.get())
+                    .isEqualTo("b:acme:user-1|user-1|ADMIN|acme|BUSINESS|trc-test-1");
         } finally {
             pool.shutdownNow();
         }

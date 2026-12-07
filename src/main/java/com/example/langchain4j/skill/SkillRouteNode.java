@@ -33,6 +33,8 @@ import java.util.Map;
 public class SkillRouteNode implements NodeAction<WorkflowState> {
 
     private final SkillCatalog skillCatalog;
+    private final SkillLibraryService skillLibraryService;
+    private final SkillSearchService skillSearchService;
     private final LlmGateway llmGateway;
     private final PromptTemplateService promptTemplateService;
     private final ContextAssembler contextAssembler;
@@ -41,12 +43,16 @@ public class SkillRouteNode implements NodeAction<WorkflowState> {
 
     /** 注入 Skill 目录、模型网关、提示词和预算装配器。 */
     public SkillRouteNode(SkillCatalog skillCatalog,
+                          SkillLibraryService skillLibraryService,
+                          SkillSearchService skillSearchService,
                           LlmGateway llmGateway,
                           PromptTemplateService promptTemplateService,
                           ContextAssembler contextAssembler,
                           AgentProperties properties,
                           AgentMetrics metrics) {
         this.skillCatalog = skillCatalog;
+        this.skillLibraryService = skillLibraryService;
+        this.skillSearchService = skillSearchService;
         this.llmGateway = llmGateway;
         this.promptTemplateService = promptTemplateService;
         this.contextAssembler = contextAssembler;
@@ -67,12 +73,29 @@ public class SkillRouteNode implements NodeAction<WorkflowState> {
         if (!properties.getSkill().isEnabled()) {
             return empty;
         }
-        List<SkillRuntime> candidates = skillCatalog.activeForRole(UserContext.role());
+        List<SkillRuntime> candidates = skillLibraryService.installedForRoute();
         if (candidates.isEmpty()) {
             metrics.recordSkillRoute("none", "none", "none", System.currentTimeMillis() - start);
             return empty;
         }
         try {
+            String requested = state.requestedSkillCode();
+            if (requested != null && !requested.isBlank()) {
+                SkillRuntime explicit = candidates.stream()
+                        .filter(item -> item.skillCode().equals(requested))
+                        .findFirst()
+                        .orElse(null);
+                if (explicit == null) {
+                    return error("指定 Skill 未安装或无权使用");
+                }
+                log.info("[skill-route] explicit selected={}, version={}",
+                        explicit.skillCode(), explicit.version());
+                metrics.recordSkillRoute(explicit.skillCode(), explicit.workflowType().name(),
+                        "success", System.currentTimeMillis() - start);
+                return selectedState(explicit, "用户从技能库手动指定");
+            }
+            candidates = skillSearchService.rank(
+                    state.effectiveQuery(), candidates, properties.getSkill().getMaxCandidates());
             String systemPrompt = promptTemplateService.resolve(
                     "SKILL_ROUTE_SYSTEM", PromptTemplates.SKILL_ROUTE_SYSTEM);
             String userPrompt = buildUserPrompt(state, candidates);
@@ -106,19 +129,13 @@ public class SkillRouteNode implements NodeAction<WorkflowState> {
                 return empty;
             }
             SkillRuntime verified = skillCatalog.requirePublished(selected.skillCode());
-            if (!verified.allowsRole(UserContext.role())) {
+            if (!verified.allowsRole(UserContext.role())
+                    || !skillLibraryService.isInstalled(verified)) {
                 return error("Skill 无权被当前角色执行");
             }
             String reason = truncate(node.path("reason").asText(""),
                     properties.getSkill().getRouteReasonMaxLength());
-            Map<String, Object> updates = new LinkedHashMap<>();
-            updates.put(WorkflowState.SKILL_CODE, verified.skillCode());
-            updates.put(WorkflowState.SKILL_VERSION_ID, verified.versionId());
-            updates.put(WorkflowState.SKILL_VERSION, verified.version());
-            updates.put(WorkflowState.SKILL_WORKFLOW_TYPE, verified.workflowType().name());
-            updates.put(WorkflowState.SKILL_ROUTE_REASON, reason);
-            updates.put(WorkflowState.SKILL_MANIFEST_CHECKSUM, verified.checksum());
-            updates.put(WorkflowState.ERROR, "");
+            Map<String, Object> updates = selectedState(verified, reason);
             log.info("[skill-route] selected={}, version={}, workflow={}, reason={}",
                     verified.skillCode(), verified.version(), verified.workflowType(), reason);
             metrics.recordSkillRoute(verified.skillCode(), verified.workflowType().name(),
@@ -129,6 +146,19 @@ public class SkillRouteNode implements NodeAction<WorkflowState> {
             metrics.recordSkillRoute("none", "none", "failure", System.currentTimeMillis() - start);
             return empty;
         }
+    }
+
+    /** 构造选中 Skill 的状态增量，自动与手动路径共用同一字段。 */
+    private Map<String, Object> selectedState(SkillRuntime verified, String reason) {
+        Map<String, Object> updates = new LinkedHashMap<>();
+        updates.put(WorkflowState.SKILL_CODE, verified.skillCode());
+        updates.put(WorkflowState.SKILL_VERSION_ID, verified.versionId());
+        updates.put(WorkflowState.SKILL_VERSION, verified.version());
+        updates.put(WorkflowState.SKILL_WORKFLOW_TYPE, verified.workflowType().name());
+        updates.put(WorkflowState.SKILL_ROUTE_REASON, reason);
+        updates.put(WorkflowState.SKILL_MANIFEST_CHECKSUM, verified.checksum());
+        updates.put(WorkflowState.ERROR, "");
+        return updates;
     }
 
     /** 候选 Skill 只暴露路由描述和示例，不暴露工具 Schema、Prompt 或内部权限。 */
