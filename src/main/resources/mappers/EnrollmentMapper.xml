@@ -50,6 +50,16 @@
         LIMIT #{limit}
     </select>
 
+    <select id="selectByUserIdAndPeriod" resultMap="EnrollmentMap">
+        SELECT <include refid="EnrollmentColumns"/>
+        FROM enrollment
+        WHERE user_id = #{userId}
+          AND created_at &gt;= #{start}
+          AND created_at &lt; #{end}
+        ORDER BY created_at DESC, id DESC
+        LIMIT #{limit}
+    </select>
+
     <update id="update" parameterType="com.example.langchain4j.business.enrollment.Enrollment">
         UPDATE enrollment
         SET applicant_name = #{applicantName},

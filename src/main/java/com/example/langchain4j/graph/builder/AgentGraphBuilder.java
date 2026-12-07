@@ -25,6 +25,9 @@ import com.example.langchain4j.graph.task.nodes.TaskQuotaReadNode;
 import com.example.langchain4j.graph.task.nodes.TaskReadNode;
 import com.example.langchain4j.graph.task.nodes.TaskResolveNode;
 import com.example.langchain4j.graph.task.nodes.TaskTransactionReadNode;
+import com.example.langchain4j.skill.MerchantDiagnosisNode;
+import com.example.langchain4j.skill.MerchantDiagnosisResolveNode;
+import com.example.langchain4j.skill.SkillRouteNode;
 import lombok.extern.slf4j.Slf4j;
 import org.bsc.langgraph4j.action.AsyncNodeAction;
 import org.bsc.langgraph4j.action.NodeAction;
@@ -44,6 +47,8 @@ import static com.example.langchain4j.graph.constant.GraphNodes.NODE_FINALIZE;
 import static com.example.langchain4j.graph.constant.GraphNodes.NODE_GENERATE;
 import static com.example.langchain4j.graph.constant.GraphNodes.NODE_HANDOFF;
 import static com.example.langchain4j.graph.constant.GraphNodes.NODE_INTENT_PLAN;
+import static com.example.langchain4j.graph.constant.GraphNodes.NODE_MERCHANT_DIAGNOSIS;
+import static com.example.langchain4j.graph.constant.GraphNodes.NODE_MERCHANT_DIAGNOSIS_RESOLVE;
 import static com.example.langchain4j.graph.constant.GraphNodes.NODE_REACT_PLAN;
 import static com.example.langchain4j.graph.constant.GraphNodes.NODE_REACT_TOOL;
 import static com.example.langchain4j.graph.constant.GraphNodes.NODE_RETRIEVAL_FULL;
@@ -55,6 +60,7 @@ import static com.example.langchain4j.graph.constant.GraphNodes.NODE_TASK_READ_T
 import static com.example.langchain4j.graph.constant.GraphNodes.NODE_TASK_READ;
 import static com.example.langchain4j.graph.constant.GraphNodes.NODE_TASK_RESOLVE;
 import static com.example.langchain4j.graph.constant.GraphNodes.NODE_VALIDATE;
+import static com.example.langchain4j.graph.constant.GraphNodes.NODE_SKILL_ROUTE;
 import static org.bsc.langgraph4j.action.AsyncEdgeAction.edge_async;
 import static org.bsc.langgraph4j.action.AsyncNodeAction.node_async;
 import static org.bsc.langgraph4j.GraphDefinition.END;
@@ -98,6 +104,9 @@ public class AgentGraphBuilder {
     private final Router router;
     private final EntryNode entryNode;
     private final IntentPlanNode intentPlanNode;
+    private final SkillRouteNode skillRouteNode;
+    private final MerchantDiagnosisResolveNode merchantDiagnosisResolveNode;
+    private final MerchantDiagnosisNode merchantDiagnosisNode;
     private final RetrievalProbeNode retrievalProbeNode;
     private final RetrievalNode retrievalNode;
     private final GenerateNode generateNode;
@@ -121,6 +130,9 @@ public class AgentGraphBuilder {
                              Router router,
                              EntryNode entryNode,
                              IntentPlanNode intentPlanNode,
+                             SkillRouteNode skillRouteNode,
+                             MerchantDiagnosisResolveNode merchantDiagnosisResolveNode,
+                             MerchantDiagnosisNode merchantDiagnosisNode,
                              RetrievalProbeNode retrievalProbeNode,
                              RetrievalNode retrievalNode,
                              GenerateNode generateNode,
@@ -143,6 +155,9 @@ public class AgentGraphBuilder {
         this.router = router;
         this.entryNode = entryNode;
         this.intentPlanNode = intentPlanNode;
+        this.skillRouteNode = skillRouteNode;
+        this.merchantDiagnosisResolveNode = merchantDiagnosisResolveNode;
+        this.merchantDiagnosisNode = merchantDiagnosisNode;
         this.retrievalProbeNode = retrievalProbeNode;
         this.retrievalNode = retrievalNode;
         this.generateNode = generateNode;
@@ -175,6 +190,11 @@ public class AgentGraphBuilder {
             // ---- 主链路节点：问答、检索、生成、质检、兜底、转人工 ----
             graph.addNode(NODE_ENTRY, timed(NODE_ENTRY, entryNode));
             graph.addNode(NODE_INTENT_PLAN, timed(NODE_INTENT_PLAN, intentPlanNode));
+            graph.addNode(NODE_SKILL_ROUTE, timed(NODE_SKILL_ROUTE, skillRouteNode));
+            graph.addNode(NODE_MERCHANT_DIAGNOSIS_RESOLVE,
+                    timed(NODE_MERCHANT_DIAGNOSIS_RESOLVE, merchantDiagnosisResolveNode));
+            graph.addNode(NODE_MERCHANT_DIAGNOSIS,
+                    timed(NODE_MERCHANT_DIAGNOSIS, merchantDiagnosisNode));
             graph.addNode(NODE_RETRIEVAL_PROBE, timed(NODE_RETRIEVAL_PROBE, retrievalProbeNode));
             graph.addNode(NODE_RETRIEVAL_FULL, timed(NODE_RETRIEVAL_FULL, retrievalNode));
             graph.addNode(NODE_GENERATE, timed(NODE_GENERATE, generateNode));
@@ -199,11 +219,23 @@ public class AgentGraphBuilder {
             graph.addConditionalEdges(NODE_ENTRY, edge_async(router.afterEntry()),
                     Map.of(Router.TO_INTENT_PLAN, NODE_INTENT_PLAN,
                             Router.TO_FALLBACK, NODE_FALLBACK));
-            // 意图分流：知识问答/代码生成 -> 探针检索；任务 -> 解析读写与参数；闲聊 -> 直接生成；拒绝 -> 兜底
-            graph.addConditionalEdges(NODE_INTENT_PLAN, edge_async(router.afterIntentPlan()),
+            // 意图规划后先经过 Skill 路由；未命中 Skill 时由 afterSkillRoute 回退原意图分流。
+            graph.addEdge(NODE_INTENT_PLAN, NODE_SKILL_ROUTE);
+            graph.addConditionalEdges(NODE_SKILL_ROUTE, edge_async(router.afterSkillRoute()),
                     Map.of(Router.TO_RETRIEVAL_PROBE, NODE_RETRIEVAL_PROBE,
                             Router.TO_TASK_RESOLVE, NODE_TASK_RESOLVE,
                             Router.TO_GENERATE, NODE_GENERATE,
+                            Router.TO_MERCHANT_DIAGNOSIS_RESOLVE, NODE_MERCHANT_DIAGNOSIS_RESOLVE,
+                            Router.TO_FALLBACK, NODE_FALLBACK));
+            // 商户诊断参数完整后执行固定只读跨商户诊断；缺参直接收尾。
+            graph.addConditionalEdges(NODE_MERCHANT_DIAGNOSIS_RESOLVE,
+                    edge_async(router.afterMerchantDiagnosisResolve()),
+                    Map.of(Router.TO_FINALIZE, NODE_FINALIZE,
+                            Router.TO_MERCHANT_DIAGNOSIS, NODE_MERCHANT_DIAGNOSIS,
+                            Router.TO_FALLBACK, NODE_FALLBACK));
+            graph.addConditionalEdges(NODE_MERCHANT_DIAGNOSIS,
+                    edge_async(router.afterMerchantDiagnosis()),
+                    Map.of(Router.TO_TASK_ANSWER, NODE_TASK_ANSWER,
                             Router.TO_FALLBACK, NODE_FALLBACK));
             // 探针分流：证据充分且计划简单 -> 直接生成；否则升级完整检索
             graph.addConditionalEdges(NODE_RETRIEVAL_PROBE,
@@ -311,7 +343,7 @@ public class AgentGraphBuilder {
     private int recursionLimit() {
         int maxRetries = Math.max(1, properties.getMaxValidateRetries());
         int maxReactSteps = Math.max(1, properties.getReact().getMaxSteps());
-        return maxRetries * 4 + maxReactSteps * 2 + 18;
+        return maxRetries * 4 + maxReactSteps * 2 + 24;
     }
 
 }

@@ -3,7 +3,8 @@
 > 统一约定：`/api/**` 除白名单（`/api/auth/**`、`/actuator/**`）外均需携带
 > `Authorization: Bearer <token>`（JWT，登录/注册接口签发）。
 > 统一响应体：`{"code": 0, "message": "成功", "data": ...}`；`code != 0` 表示接口调用失败；业务动作是否成功看 `data.business`。
-> 角色体系：`USER`（注册默认）/ `ADMIN`（运维 SQL 指定）；标注 **需 ADMIN** 的接口，
+> 角色体系：`USER`（注册默认）/ `SUPPORT`（客服）/ `ADMIN`（管理员）；
+> 客服和管理员由运维 SQL 指定；`ADMIN` 满足 `SUPPORT` 的最低角色要求。标注 **需 ADMIN** 的接口，
 > 普通用户访问返回 HTTP 403 + `code=40300`。
 >
 > 管理员设置（无注册提权通道）：
@@ -128,6 +129,32 @@ key 必须为 `PromptTemplates` 已声明常量名（如 `INTENT_PLAN_SYSTEM`）
 | POST | `/api/tools/{name}/invoke` | 手工调用工具，仍经过角色、参数 Schema、超时与限流；写工具默认返回 `CONFIRMATION_REQUIRED` |
 
 工具元数据、参数 Schema、副作用、超时、限流与角色策略以 `ToolDefinition` 为唯一事实源，不写入 `application.properties` 或数据库。数据库只保存执行事实：`ai_tool_execution`（写操作确认/执行台账）；节点与工具的可观测性由结构化日志和 Micrometer 指标承担。
+
+## 7. 商户与客服授权 `/api/merchants`（需 ADMIN）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/merchants` | 查询商户列表 |
+| POST | `/api/merchants` | 创建商户并绑定数据归属 `ownerUserId` |
+| PUT | `/api/merchants/{merchantNo}` | 修改名称、归属用户和状态 |
+| POST | `/api/merchants/{merchantNo}/support-access` | 授予或撤销客服查询范围 |
+
+`SUPPORT` 只能查询被授权的有效商户；`ADMIN` 可以查询全部有效商户。所有跨商户诊断写入 `ai_merchant_diagnosis_audit`。
+
+## 8. Skill 管理 `/api/skills`（需 ADMIN）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/skills` | 查询 Skill 身份和当前版本 |
+| POST | `/api/skills` | 创建 Skill 身份 |
+| GET | `/api/skills/{skillCode}` | 查询详情 |
+| GET | `/api/skills/{skillCode}/versions` | 查询历史版本 |
+| POST | `/api/skills/{skillCode}/versions` | 校验并发布新版本 |
+| POST | `/api/skills/{skillCode}/disable` | 紧急停用 |
+| POST | `/api/skills/{skillCode}/enable` | 恢复运行 |
+| POST | `/api/skills/{skillCode}/rollback/{version}` | 回滚到已发布版本 |
+
+首个生产 Skill 为 `merchant_quota_usage_diagnosis`，允许 `SUPPORT`/`ADMIN` 通过 `/api/agent/chat` 自动路由。详细调用和审计说明见 `docs/skill-merchant-diagnosis.md`。
 
 ## 通用错误码
 

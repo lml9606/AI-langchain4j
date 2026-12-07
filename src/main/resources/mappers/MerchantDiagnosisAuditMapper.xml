@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.langchain4j.business.merchant.MerchantDiagnosisAuditMapper">
+
+    <insert id="insert"
+            parameterType="com.example.langchain4j.business.merchant.MerchantDiagnosisAudit"
+            useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO ai_merchant_diagnosis_audit
+            (request_id, operator_user_id, operator_role, conversation_id,
+             skill_code, skill_version, merchant_no, month, success,
+             outcome_code, summary, error_code, error_message, duration_ms)
+        VALUES
+            (#{requestId}, #{operatorUserId}, #{operatorRole}, #{conversationId},
+             #{skillCode}, #{skillVersion}, #{merchantNo}, #{month}, #{success},
+             #{outcomeCode}, #{summary}, #{errorCode}, #{errorMessage}, #{durationMs})
+    </insert>
+</mapper>

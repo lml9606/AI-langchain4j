@@ -21,13 +21,14 @@ import java.util.Optional;
 @SuppressWarnings({"removal"})
 public class WorkflowState extends AgentState {
 
-    /** 顶层领域状态：内部只保留这 6 个 key，具体字段收进对应领域 Map。 */
+    /** 顶层领域状态：内部只保留领域 Map，具体字段收进对应领域结构。 */
     public static final String SESSION = "session";
     public static final String INPUT = "input";
     public static final String QA = "qa";
     public static final String TASK = "task";
     public static final String REACT = "react";
     public static final String EXECUTION = "execution";
+    public static final String SKILL = "skill";
 
     // ---- 状态字段名常量：节点写入 Map 与访问器取值共用同一 key，避免字符串漂移 ----
     /** 用户原始输入（EntryNode 清洗后写入，作为全链路查询源头） */
@@ -99,6 +100,18 @@ public class WorkflowState extends AgentState {
     public static final String VISIBILITY = "visibility";
     /** 任务操作类型（TaskResolveNode 写入：READ=固定只读查询，WRITE=需要确认的写操作，REACT=受控只读诊断） */
     public static final String TASK_OPERATION = "taskOperation";
+    /** 当前请求选中的 Skill 编码；空串表示继续走原有通用助手链路。 */
+    public static final String SKILL_CODE = "skillCode";
+    /** 当前 Skill 不可变版本主键，用于审计和 checkpoint 恢复。 */
+    public static final String SKILL_VERSION_ID = "skillVersionId";
+    /** 当前 Skill 展示版本号。 */
+    public static final String SKILL_VERSION = "skillVersion";
+    /** 当前 Skill 注册的工作流类型，例如 MERCHANT_QUOTA_DIAGNOSIS。 */
+    public static final String SKILL_WORKFLOW_TYPE = "skillWorkflowType";
+    /** Skill 路由模型给出的一句话选择理由，仅用于审计，不保存完整思维链。 */
+    public static final String SKILL_ROUTE_REASON = "skillRouteReason";
+    /** 当前 Skill 版本清单的 SHA-256，用于识别快照损坏。 */
+    public static final String SKILL_MANIFEST_CHECKSUM = "skillManifestChecksum";
     /** 任务解析理由（TaskResolveNode 写入，仅用于日志和排查，不参与路由） */
     public static final String TASK_RESOLVE_REASON = "taskResolveReason";
     /** 任务参数（TaskResolveNode 写入：模型根据用户请求抽取） */
@@ -323,6 +336,9 @@ public class WorkflowState extends AgentState {
                 TASK_CONFIDENCE, TASK_CONFIDENCE_REASON, TASK_CLARIFY,
                 TASK_PENDING_ACTION, TASK_CONFIRMATION_REQUIRED, TASK_CONFIRMATION_ID,
                 TASK_APPROVED, TASK_IDEMPOTENCY_KEY, TASK_PLAN));
+        domains.put(SKILL, List.of(
+                SKILL_CODE, SKILL_VERSION_ID, SKILL_VERSION, SKILL_WORKFLOW_TYPE,
+                SKILL_ROUTE_REASON, SKILL_MANIFEST_CHECKSUM));
         domains.put(REACT, List.of(
                 REACT_STEP, REACT_ACTION, REACT_HISTORY, REACT_DONE, REACT_STOP_REASON));
         domains.put(EXECUTION, List.of(
@@ -704,6 +720,38 @@ public class WorkflowState extends AgentState {
     /** 任务操作类型：READ/WRITE/REACT；未识别时为空串。 */
     public String taskOperation() {
         return stateValue(TASK_OPERATION, "");
+    }
+
+    /** 当前请求选中的 Skill 编码；未选择 Skill 时为空串。 */
+    public String skillCode() {
+        return stateValue(SKILL_CODE, "");
+    }
+
+    /** 当前 Skill 版本主键；未选择 Skill 或旧 checkpoint 缺字段时返回 null。 */
+    public Long skillVersionId() {
+        Object value = stateValue(SKILL_VERSION_ID).orElse(null);
+        return value instanceof Number number ? number.longValue() : null;
+    }
+
+    /** 当前 Skill 展示版本号；未选择 Skill 时返回 null。 */
+    public Integer skillVersion() {
+        Object value = stateValue(SKILL_VERSION).orElse(null);
+        return value instanceof Number number ? number.intValue() : null;
+    }
+
+    /** 当前 Skill 工作流类型；未选择 Skill 时为空串。 */
+    public String skillWorkflowType() {
+        return stateValue(SKILL_WORKFLOW_TYPE, "");
+    }
+
+    /** Skill 路由理由；未路由时为空串。 */
+    public String skillRouteReason() {
+        return stateValue(SKILL_ROUTE_REASON, "");
+    }
+
+    /** Skill manifest 校验摘要；未选择 Skill 时为空串。 */
+    public String skillManifestChecksum() {
+        return stateValue(SKILL_MANIFEST_CHECKSUM, "");
     }
 
     /** 任务解析理由：只用于排查模型为何判定为读/写，不参与路由。 */

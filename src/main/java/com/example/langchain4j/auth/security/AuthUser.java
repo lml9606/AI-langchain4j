@@ -9,6 +9,6 @@ package com.example.langchain4j.auth.security;
 public record AuthUser(
         /** 登录名（即各业务表的 user_id 维度） */
         String userId,
-        /** 角色（USER/ADMIN，签发时取自 ai_user.role） */
+        /** 角色（USER/SUPPORT/ADMIN，签发时取自 ai_user.role） */
         String role) {
 }

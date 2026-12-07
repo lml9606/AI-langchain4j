@@ -52,6 +52,16 @@
         LIMIT #{limit}
     </select>
 
+    <select id="selectByUserIdAndPeriod" resultMap="QuotaTransactionMap">
+        SELECT <include refid="TransactionColumns"/>
+        FROM quota_transaction
+        WHERE user_id = #{userId}
+          AND created_at &gt;= #{start}
+          AND created_at &lt; #{end}
+        ORDER BY created_at DESC, id DESC
+        LIMIT #{limit}
+    </select>
+
     <update id="update" parameterType="com.example.langchain4j.business.transaction.QuotaTransaction">
         UPDATE quota_transaction
         SET quota_id         = #{quotaId},

@@ -55,6 +55,34 @@ class RoleInterceptorTest {
         assertThat(interceptor.preHandle(request, response, handler)).isTrue();
     }
 
+    /** 管理员满足客服接口的最低角色，避免管理员被更细角色接口锁死。 */
+    @Test
+    void adminPassesSupportRequirement() throws Exception {
+        prepareAnnotation(UserRole.SUPPORT);
+        UserContext.set("admin", "ADMIN");
+
+        assertThat(interceptor.preHandle(request, response, handler)).isTrue();
+    }
+
+    /** 客服满足客服接口要求。 */
+    @Test
+    void supportPassesSupportRequirement() throws Exception {
+        prepareAnnotation(UserRole.SUPPORT);
+        UserContext.set("support", "SUPPORT");
+
+        assertThat(interceptor.preHandle(request, response, handler)).isTrue();
+    }
+
+    /** 客服不能访问管理员接口。 */
+    @Test
+    void supportCannotPassAdminRequirement() throws Exception {
+        prepareAnnotation(UserRole.ADMIN);
+        UserContext.set("support", "SUPPORT");
+        when(response.getWriter()).thenReturn(new PrintWriter(responseBody));
+
+        assertThat(interceptor.preHandle(request, response, handler)).isFalse();
+    }
+
     /** 普通用户访问管理方法应返回 403，并写统一错误体。 */
     @Test
     void userRoleIsForbidden() throws Exception {

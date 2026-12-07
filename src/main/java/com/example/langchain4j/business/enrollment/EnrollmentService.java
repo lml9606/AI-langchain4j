@@ -7,6 +7,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.OffsetDateTime;
+import java.time.YearMonth;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.LocalDateTime;
 import java.util.concurrent.ThreadLocalRandom;
@@ -60,6 +63,30 @@ public class EnrollmentService {
     /** 查询当前用户的报名列表。 */
     public List<Enrollment> list(String userId, int limit) {
         List<Enrollment> list = enrollmentMapper.selectByUserId(userId, safeLimit(limit));
+        return list == null ? List.of() : list;
+    }
+
+    /**
+     * 能力：按用户和月份查询报名记录，时间窗按配置时区的自然月计算。
+     *
+     * @param userId 数据归属用户
+     * @param month 月份，格式 YYYY-MM
+     * @param limit 最大返回条数，内部限制 1~100
+     * @return 该月报名记录
+     * @throws BizException 月份格式非法时抛出
+     */
+    public List<Enrollment> listByMonth(String userId, String month, int limit) {
+        YearMonth yearMonth;
+        try {
+            yearMonth = YearMonth.parse(month);
+        } catch (Exception e) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "月份格式必须为 YYYY-MM");
+        }
+        ZoneId zone = ZoneId.of("Asia/Shanghai");
+        OffsetDateTime start = yearMonth.atDay(1).atStartOfDay(zone).toOffsetDateTime();
+        OffsetDateTime end = yearMonth.plusMonths(1).atDay(1).atStartOfDay(zone).toOffsetDateTime();
+        List<Enrollment> list = enrollmentMapper.selectByUserIdAndPeriod(
+                userId, start, end, safeLimit(limit));
         return list == null ? List.of() : list;
     }
 

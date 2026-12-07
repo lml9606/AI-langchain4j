@@ -111,6 +111,40 @@ class RouterTest {
                 .isEqualTo(Router.TO_REACT_PLAN);
     }
 
+    /** Skill 路由命中商户诊断时进入专用链路，未命中时保持原意图分流。 */
+    @Test
+    void skillRouteSelectsDiagnosisOrFallsBackToIntent() throws Exception {
+        assertThat(router.afterSkillRoute().apply(state(Map.of(
+                WorkflowState.SKILL_WORKFLOW_TYPE, "MERCHANT_QUOTA_DIAGNOSIS"))))
+                .isEqualTo(Router.TO_MERCHANT_DIAGNOSIS_RESOLVE);
+        assertThat(router.afterSkillRoute().apply(state(Map.of(
+                WorkflowState.INTENT, QaIntent.KNOWLEDGE_QA,
+                WorkflowState.SKILL_WORKFLOW_TYPE, ""))))
+                .isEqualTo(Router.TO_RETRIEVAL_PROBE);
+        assertThat(router.afterSkillRoute().apply(state(Map.of(
+                WorkflowState.ERROR, "skill corrupt"))))
+                .isEqualTo(Router.TO_FALLBACK);
+    }
+
+    /** 商户诊断参数解析和执行完成后按缺参、错误和回答路径分流。 */
+    @Test
+    void merchantDiagnosisRoutesClarificationExecutionAndAnswer() throws Exception {
+        assertThat(router.afterMerchantDiagnosisResolve().apply(state(Map.of(
+                WorkflowState.TASK_CLARIFY, true))))
+                .isEqualTo(Router.TO_FINALIZE);
+        assertThat(router.afterMerchantDiagnosisResolve().apply(state(Map.of(
+                WorkflowState.TASK_CLARIFY, false))))
+                .isEqualTo(Router.TO_MERCHANT_DIAGNOSIS);
+        assertThat(router.afterMerchantDiagnosisResolve().apply(state(Map.of(
+                WorkflowState.ERROR, "bad args"))))
+                .isEqualTo(Router.TO_FALLBACK);
+        assertThat(router.afterMerchantDiagnosis().apply(state(Map.of())))
+                .isEqualTo(Router.TO_TASK_ANSWER);
+        assertThat(router.afterMerchantDiagnosis().apply(state(Map.of(
+                WorkflowState.ERROR, "identity missing"))))
+                .isEqualTo(Router.TO_FALLBACK);
+    }
+
     /** 第一段读取只有在拿到来源主键时才能继续关联查询，否则直接回答。 */
     @Test
     void taskReadRoutesFollowUpOnlyWithSourceId() throws Exception {

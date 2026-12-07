@@ -175,43 +175,48 @@ public class AsyncConfig {
     /**
      * 摘要线程池：段摘要异步生成专用，与图执行线程池隔离。
      *
-     * 摘要任务不阻塞主链路、可丢弃（失败/满队列时下轮装配会重新触发，靠 covered_message_id 幂等续跑），
-     * 因此单线程 + 有界队列即可，拒绝策略为静默丢弃。
+     * 多线程提高跨会话吞吐；同一话题段的串行由 SummaryService 的 StripedExecutor 保证。
+     * 任务可丢弃：队列满时计数并丢弃，下轮靠 covered_message_id 幂等续跑。
      */
     @Bean("summaryExecutor")
-    public ThreadPoolTaskExecutor summaryExecutor() {
-        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
-        executor.setCorePoolSize(1);
-        executor.setMaxPoolSize(1);
-        executor.setQueueCapacity(200);
-        executor.setThreadNamePrefix("summary-exec-");
-        executor.setRejectedExecutionHandler((r, e) ->
-                log.warn("[summary] executor overloaded, drop summary task, retry next round"));
-        executor.setWaitForTasksToCompleteOnShutdown(true);
-        executor.setAwaitTerminationSeconds(30);
-        executor.initialize();
-        return executor;
+    public ThreadPoolTaskExecutor summaryExecutor(AgentProperties properties, MeterRegistry registry) {
+        return backgroundExecutor("summary", properties.getSummaryExecutor(), registry);
     }
 
     /**
      * 长期记忆抽取线程池：与摘要任务分开，避免两类后台 LLM 调用互相排队。
      *
-     * 抽取是可丢弃任务：失败或队列满只影响“这一轮没沉淀记忆”，不影响对话结果，
-     * 因此单线程 + 有界队列 + 静默丢弃即可。
+     * 多线程提高每轮抽取的吞吐；同一用户的串行由 UserMemoryService 的 StripedExecutor 保证。
      */
     @Bean("memoryExecutor")
-    public ThreadPoolTaskExecutor memoryExecutor() {
+    public ThreadPoolTaskExecutor memoryExecutor(AgentProperties properties, MeterRegistry registry) {
+        return backgroundExecutor("memory", properties.getMemoryExecutor(), registry);
+    }
+
+    /**
+     * 后台任务池公共装配：配置化线程数、上下文透传、丢弃计数。
+     *
+     * 与对话链路一致地带 TaskDecorator，保证摘要日志也有 traceId；
+     * 队列满时计数而不是静默丢弃，便于观察后台积压。
+     */
+    private ThreadPoolTaskExecutor backgroundExecutor(String name,
+                                                      AgentProperties.BackgroundExecutor config,
+                                                      MeterRegistry registry) {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
-        executor.setCorePoolSize(1);
-        executor.setMaxPoolSize(1);
-        executor.setQueueCapacity(200);
-        executor.setThreadNamePrefix("memory-exec-");
+        executor.setCorePoolSize(config.getCorePoolSize());
+        executor.setMaxPoolSize(config.getMaxPoolSize());
+        executor.setQueueCapacity(config.getQueueCapacity());
+        executor.setKeepAliveSeconds(config.getKeepAliveSeconds());
+        executor.setThreadNamePrefix(name + "-exec-");
         executor.setTaskDecorator(contextTaskDecorator());
-        executor.setRejectedExecutionHandler((r, e) ->
-                log.warn("[memory] executor overloaded, drop extraction task"));
+        executor.setRejectedExecutionHandler((r, e) -> {
+            registry.counter("agent.executor.rejected", "pool", name).increment();
+            log.warn("[{}] executor overloaded, drop task", name);
+        });
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(30);
         executor.initialize();
+        registerExecutorMetrics(name, executor, registry);
         return executor;
     }
 

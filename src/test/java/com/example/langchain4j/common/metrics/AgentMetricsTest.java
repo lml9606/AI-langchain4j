@@ -83,4 +83,23 @@ class AgentMetricsTest {
                 .tags("model", "qwen-max_2025", "kind", "output")
                 .counter().count()).isEqualTo(30.0);
     }
+
+    /** Skill 路由和执行指标使用有限标签，便于按能力观察成功率。 */
+    @Test
+    void recordsSkillRouteAndExecution() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        AgentMetrics metrics = new AgentMetrics(registry);
+
+        metrics.recordSkillRoute("merchant_quota_usage_diagnosis",
+                "MERCHANT_QUOTA_DIAGNOSIS", "success", 12);
+        metrics.recordSkillExecution("merchant_quota_usage_diagnosis", true, 35);
+
+        assertThat(registry.get("skill.route.total")
+                .tags("skill", "merchant_quota_usage_diagnosis",
+                        "workflow", "MERCHANT_QUOTA_DIAGNOSIS", "outcome", "success")
+                .counter().count()).isEqualTo(1.0);
+        assertThat(registry.get("skill.execution.total")
+                .tags("skill", "merchant_quota_usage_diagnosis", "outcome", "success")
+                .counter().count()).isEqualTo(1.0);
+    }
 }

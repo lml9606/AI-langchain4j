@@ -9,6 +9,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.format.DateTimeFormatter;
+import java.time.OffsetDateTime;
+import java.time.YearMonth;
+import java.time.ZoneId;
 import java.time.LocalDateTime;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.List;
@@ -74,6 +77,30 @@ public class QuotaTransactionService {
     public List<QuotaTransaction> list(String userId, Long quotaId, Long enrollmentId, int limit) {
         List<QuotaTransaction> list = transactionMapper.selectByUserId(userId, quotaId, enrollmentId,
                 safeLimit(limit));
+        return list == null ? List.of() : list;
+    }
+
+    /**
+     * 能力：按用户和月份查询额度交易流水。
+     *
+     * @param userId 数据归属用户
+     * @param month 月份，格式 YYYY-MM
+     * @param limit 最大返回条数，内部限制 1~100
+     * @return 该月交易流水
+     * @throws BizException 月份格式非法时抛出
+     */
+    public List<QuotaTransaction> listByMonth(String userId, String month, int limit) {
+        YearMonth yearMonth;
+        try {
+            yearMonth = YearMonth.parse(month);
+        } catch (Exception e) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "月份格式必须为 YYYY-MM");
+        }
+        ZoneId zone = ZoneId.of("Asia/Shanghai");
+        OffsetDateTime start = yearMonth.atDay(1).atStartOfDay(zone).toOffsetDateTime();
+        OffsetDateTime end = yearMonth.plusMonths(1).atDay(1).atStartOfDay(zone).toOffsetDateTime();
+        List<QuotaTransaction> list = transactionMapper.selectByUserIdAndPeriod(
+                userId, start, end, safeLimit(limit));
         return list == null ? List.of() : list;
     }
 

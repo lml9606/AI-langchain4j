@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS ai_user (
     id            BIGSERIAL PRIMARY KEY,
     username      VARCHAR(64)  NOT NULL UNIQUE,           -- 登录名（注册时唯一校验，查询走唯一索引）
     password_hash VARCHAR(128) NOT NULL,                  -- BCrypt 哈希（含盐，不可逆；明文永不落库）
-    role          VARCHAR(16)  NOT NULL DEFAULT 'USER',   -- 角色：USER / ADMIN（注册默认 USER；管理员由运维 SQL 指定，不提供注册提权通道）
+    role          VARCHAR(16)  NOT NULL DEFAULT 'USER',   -- 角色：USER / SUPPORT / ADMIN（注册默认 USER；客服和管理员由运维 SQL 指定）
     created_at    TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
 -- 存量库迁移：旧表补 role 列（幂等；新库 CREATE 已含该列，此处自动跳过）
@@ -392,3 +392,195 @@ CREATE INDEX IF NOT EXISTS idx_task_run_status ON ai_task_run (status, updated_a
 ALTER TABLE ai_tool_execution ADD COLUMN IF NOT EXISTS run_id VARCHAR(64);
 ALTER TABLE ai_tool_execution ADD COLUMN IF NOT EXISTS step_no INT;
 CREATE INDEX IF NOT EXISTS idx_tool_execution_run ON ai_tool_execution (run_id, step_no);
+
+-- ============================================================
+-- Skill 平台（首个生产 Skill：客服商户额度未使用诊断）
+-- ============================================================
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- Skill 聚合根：运行状态只保存在这里，版本自身不再维护 DISABLED，避免双权威。
+CREATE TABLE IF NOT EXISTS ai_skill (
+    id                 BIGSERIAL PRIMARY KEY,
+    skill_code         VARCHAR(64)  NOT NULL UNIQUE,
+    name               VARCHAR(128) NOT NULL,
+    description        TEXT         NOT NULL DEFAULT '',
+    runtime_status     VARCHAR(16)  NOT NULL DEFAULT 'ACTIVE',
+    current_version_id BIGINT,
+    current_version    INTEGER,
+    created_by         VARCHAR(64)  NOT NULL,
+    updated_by         VARCHAR(64)  NOT NULL,
+    created_at         TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    updated_at         TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    CONSTRAINT ck_skill_runtime_status
+        CHECK (runtime_status IN ('ACTIVE', 'DISABLED', 'DEPRECATED'))
+);
+CREATE INDEX IF NOT EXISTS idx_skill_runtime_status ON ai_skill (runtime_status, updated_at DESC);
+
+-- 不可变 Skill 版本。manifest_json 使用 TEXT 保存原始规范化文本，checksum 可逐字复算。
+CREATE TABLE IF NOT EXISTS ai_skill_version (
+    id                BIGSERIAL PRIMARY KEY,
+    skill_id          BIGINT      NOT NULL REFERENCES ai_skill(id),
+    version           INTEGER     NOT NULL,
+    status            VARCHAR(24) NOT NULL,
+    workflow_type     VARCHAR(64) NOT NULL,
+    manifest_json     TEXT        NOT NULL,
+    manifest_checksum VARCHAR(64) NOT NULL,
+    published_by      VARCHAR(64),
+    published_at      TIMESTAMPTZ,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uk_skill_version UNIQUE (skill_id, version),
+    CONSTRAINT ck_skill_version_status
+        CHECK (status IN ('DRAFT', 'VALIDATING', 'VALIDATION_FAILED', 'READY', 'PUBLISHED', 'DEPRECATED'))
+);
+CREATE INDEX IF NOT EXISTS idx_skill_version_published
+    ON ai_skill_version (skill_id, status, version DESC);
+
+-- 数据库兜底：PUBLISHED 版本的执行内容不可原地修改，只能新增版本。
+CREATE OR REPLACE FUNCTION reject_published_skill_version_mutation()
+RETURNS trigger AS '
+BEGIN
+    IF OLD.status = ''PUBLISHED'' AND (
+        NEW.skill_id IS DISTINCT FROM OLD.skill_id
+        OR NEW.version IS DISTINCT FROM OLD.version
+        OR NEW.workflow_type IS DISTINCT FROM OLD.workflow_type
+        OR NEW.manifest_json IS DISTINCT FROM OLD.manifest_json
+        OR NEW.manifest_checksum IS DISTINCT FROM OLD.manifest_checksum
+    ) THEN
+        RAISE EXCEPTION ''published skill version is immutable'';
+    END IF;
+    RETURN NEW;
+END;
+' LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_skill_version_immutable ON ai_skill_version;
+CREATE TRIGGER trg_skill_version_immutable
+BEFORE UPDATE ON ai_skill_version
+FOR EACH ROW EXECUTE FUNCTION reject_published_skill_version_mutation();
+
+-- Skill 配置审计。
+CREATE TABLE IF NOT EXISTS ai_skill_audit (
+    id               BIGSERIAL PRIMARY KEY,
+    skill_id         BIGINT      NOT NULL,
+    version_id       BIGINT,
+    action           VARCHAR(32) NOT NULL,
+    before_checksum  VARCHAR(64),
+    after_checksum   VARCHAR(64),
+    operator         VARCHAR(64) NOT NULL,
+    reason           VARCHAR(512) NOT NULL DEFAULT '',
+    idempotency_key  VARCHAR(128),
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_skill_audit_skill ON ai_skill_audit (skill_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_skill_audit_idempotency
+    ON ai_skill_audit (idempotency_key) WHERE idempotency_key IS NOT NULL;
+
+-- 商户主数据：商户编号稳定，owner_user_id 关联当前报名/额度数据归属。
+CREATE TABLE IF NOT EXISTS ai_merchant (
+    id            BIGSERIAL PRIMARY KEY,
+    merchant_no   VARCHAR(64) NOT NULL UNIQUE,
+    merchant_name VARCHAR(128) NOT NULL,
+    owner_user_id VARCHAR(64) NOT NULL UNIQUE,
+    status        VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
+    created_by    VARCHAR(64) NOT NULL,
+    updated_by    VARCHAR(64) NOT NULL,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT ck_merchant_status CHECK (status IN ('ACTIVE', 'DISABLED'))
+);
+CREATE INDEX IF NOT EXISTS idx_merchant_status ON ai_merchant (status, merchant_no);
+
+-- 客服商户授权：SUPPORT 只能查询这里明确授权的商户，ADMIN 不受该表限制。
+CREATE TABLE IF NOT EXISTS ai_support_merchant_scope (
+    support_user_id VARCHAR(64) NOT NULL,
+    merchant_id     BIGINT      NOT NULL REFERENCES ai_merchant(id),
+    enabled         BOOLEAN     NOT NULL DEFAULT TRUE,
+    granted_by      VARCHAR(64) NOT NULL,
+    granted_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (support_user_id, merchant_id)
+);
+CREATE INDEX IF NOT EXISTS idx_support_scope_merchant
+    ON ai_support_merchant_scope (merchant_id, enabled);
+
+-- 跨商户敏感只读查询审计。即使查询失败，也应尽力留下拒绝或失败记录。
+CREATE TABLE IF NOT EXISTS ai_merchant_diagnosis_audit (
+    id               BIGSERIAL PRIMARY KEY,
+    request_id       VARCHAR(128) NOT NULL,
+    operator_user_id VARCHAR(64)  NOT NULL,
+    operator_role    VARCHAR(16)  NOT NULL,
+    conversation_id  VARCHAR(64)  NOT NULL,
+    skill_code       VARCHAR(64)  NOT NULL,
+    skill_version    INTEGER,
+    merchant_no      VARCHAR(64)  NOT NULL,
+    month            VARCHAR(7)   NOT NULL,
+    success          BOOLEAN      NOT NULL,
+    outcome_code     VARCHAR(32),
+    summary          TEXT,
+    error_code       VARCHAR(64),
+    error_message    TEXT,
+    duration_ms      BIGINT       NOT NULL DEFAULT 0,
+    created_at       TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_merchant_diagnosis_operator
+    ON ai_merchant_diagnosis_audit (operator_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_merchant_diagnosis_merchant
+    ON ai_merchant_diagnosis_audit (merchant_no, created_at DESC);
+
+-- 首个生产 Skill：商户额度未使用诊断。
+INSERT INTO ai_skill
+    (skill_code, name, description, runtime_status, created_by, updated_by)
+VALUES
+    ('merchant_quota_usage_diagnosis',
+     '商户额度未使用诊断',
+     '客服在明确授权的商户范围内查询本月报名、额度与交易使用情况。',
+     'ACTIVE',
+     'system',
+     'system')
+ON CONFLICT (skill_code) DO NOTHING;
+
+INSERT INTO ai_skill_version
+    (skill_id, version, status, workflow_type, manifest_json, manifest_checksum,
+     published_by, published_at)
+SELECT
+    s.id,
+    1,
+    'PUBLISHED',
+    'MERCHANT_QUOTA_DIAGNOSIS',
+    $manifest${
+      "routingDescription":"客服查询指定商户本月是否报名、是否分配额度以及额度是否发生使用，并解释未使用原因。",
+      "examples":[
+        "帮我查一下商户 M001 这个月报名了为什么没使用额度",
+        "核对商户 M001 本月报名、额度和交易",
+        "为什么这个商户有额度却没有扣减"
+      ],
+      "allowedRoles":["SUPPORT","ADMIN"],
+      "allowedTools":["diagnose_merchant_quota_usage"],
+      "systemInstruction":"先给诊断结论，再列出报名、额度和交易证据；只基于工具结果回答。"
+    }$manifest$,
+    encode(digest($manifest${
+      "routingDescription":"客服查询指定商户本月是否报名、是否分配额度以及额度是否发生使用，并解释未使用原因。",
+      "examples":[
+        "帮我查一下商户 M001 这个月报名了为什么没使用额度",
+        "核对商户 M001 本月报名、额度和交易",
+        "为什么这个商户有额度却没有扣减"
+      ],
+      "allowedRoles":["SUPPORT","ADMIN"],
+      "allowedTools":["diagnose_merchant_quota_usage"],
+      "systemInstruction":"先给诊断结论，再列出报名、额度和交易证据；只基于工具结果回答。"
+    }$manifest$, 'sha256'), 'hex'),
+    'system',
+    now()
+FROM ai_skill s
+WHERE s.skill_code = 'merchant_quota_usage_diagnosis'
+ON CONFLICT (skill_id, version) DO NOTHING;
+
+UPDATE ai_skill s
+SET current_version_id = v.id,
+    current_version = v.version,
+    updated_at = now()
+FROM ai_skill_version v
+WHERE s.skill_code = 'merchant_quota_usage_diagnosis'
+  AND v.skill_id = s.id
+  AND v.version = 1
+  AND v.status = 'PUBLISHED'
+  AND (s.current_version_id IS NULL OR s.current_version_id = v.id);

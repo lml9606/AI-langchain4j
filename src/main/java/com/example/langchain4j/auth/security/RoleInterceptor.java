@@ -45,7 +45,7 @@ public class RoleInterceptor implements HandlerInterceptor {
             return true;
         }
         String actualRole = UserContext.role();
-        if (required.value().name().equals(actualRole)) {
+        if (UserRole.satisfies(actualRole, required.value())) {
             return true;
         }
         log.warn("[rbac] role denied, path={}, required={}, actual={}",

@@ -29,6 +29,12 @@ public class AgentProperties {
     /** LLM 调用线程池配置（与图执行线程池隔离） */
     private LlmExecutor llmExecutor = new LlmExecutor();
 
+    /** 摘要后台线程池配置：多线程 + 按话题段串行 */
+    private BackgroundExecutor summaryExecutor = BackgroundExecutor.summary();
+
+    /** 记忆抽取后台线程池配置：多线程 + 按用户串行 */
+    private BackgroundExecutor memoryExecutor = BackgroundExecutor.memory();
+
     /** LLM 网关防护配置 */
     private Llm llm = new Llm();
 
@@ -76,6 +82,9 @@ public class AgentProperties {
 
     /** 用户级长期记忆（跨会话偏好/事实沉淀） */
     private Memory memory = new Memory();
+
+    /** Skill 运行时配置：路由开关与目录缓存有效期。 */
+    private Skill skill = new Skill();
 
     /** 单次图执行整体超时（秒）；超时即中止本轮：取消后台任务并返回降级应答，一问一答照常闭环，用户可直接重发 */
     private int executionTimeoutSeconds = 240;
@@ -191,6 +200,34 @@ public class AgentProperties {
         private int maxPoolSize = 32;
         private int queueCapacity = 400;
         private int keepAliveSeconds = 60;
+    }
+
+    /**
+     * 后台任务线程池配置（摘要、记忆抽取）。
+     *
+     * 与对话链路隔离：后台任务可延迟、可丢弃，不能占用图执行或 Web 线程。
+     * 默认值按任务频率区分：摘要低频（每 10 条消息一次）给 2 个线程，
+     * 记忆抽取每轮都触发，给 4 个线程；同 key 的串行由 StripedExecutor 保证。
+     */
+    @Data
+    public static class BackgroundExecutor {
+        private int corePoolSize = 2;
+        private int maxPoolSize = 2;
+        private int queueCapacity = 200;
+        private int keepAliveSeconds = 60;
+
+        /** 摘要默认档：低频，2 线程足够。 */
+        public static BackgroundExecutor summary() {
+            return new BackgroundExecutor();
+        }
+
+        /** 记忆抽取默认档：每轮触发，给 4 线程。 */
+        public static BackgroundExecutor memory() {
+            BackgroundExecutor config = new BackgroundExecutor();
+            config.corePoolSize = 4;
+            config.maxPoolSize = 4;
+            return config;
+        }
     }
 
     @Data
@@ -498,6 +535,23 @@ public class AgentProperties {
         private String model = "";
         /** 抽取调用输出 token 上限 */
         private int extractMaxOutputTokens = 512;
+    }
+
+    /**
+     * Skill 运行时配置。
+     *
+     * 当前只启用“商户额度未使用诊断”一个业务 Skill；关闭开关后完全回退原有主链路。
+     */
+    @Data
+    public static class Skill {
+        /** 是否允许 skill_route 节点选择已发布 Skill。 */
+        private boolean enabled = true;
+        /** Skill 目录短缓存秒数，发布/停用后多实例最多在该时间内收敛。 */
+        private int cacheTtlSeconds = 5;
+        /** 单次 Skill 路由最多候选数量，防止提示词无限增长。 */
+        private int maxCandidates = 20;
+        /** 单次 Skill 路由理由最大字符数。 */
+        private int routeReasonMaxLength = 160;
     }
 
     /**

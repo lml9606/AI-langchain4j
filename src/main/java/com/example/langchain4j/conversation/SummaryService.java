@@ -5,6 +5,7 @@ import com.example.langchain4j.common.context.BlockType;
 import com.example.langchain4j.common.context.ContextAssembler;
 import com.example.langchain4j.common.context.ContextBlock;
 import com.example.langchain4j.common.context.ContextScene;
+import com.example.langchain4j.common.concurrent.StripedExecutor;
 import com.example.langchain4j.common.trace.TraceSpan;
 import com.example.langchain4j.common.trace.TraceSupport;
 import com.example.langchain4j.config.AgentProperties;
@@ -44,6 +45,8 @@ public class SummaryService {
     private final ContextAssembler contextAssembler;
     /** 链路追踪：摘要跑在后台线程，请求已结束时以 late span 形式出现。 */
     private final TraceSupport traceSupport;
+    /** 按 (conversationId, segmentId) 串行：同一段摘要不能并发压缩，不同段可以并行。 */
+    private final StripedExecutor stripedExecutor = new StripedExecutor(16);
 
     public SummaryService(SummaryMapper summaryMapper,
                           MessageMapper messageMapper,
@@ -83,7 +86,9 @@ public class SummaryService {
                 return;
             }
             int segmentId = segment.getSegmentId();
-            summaryExecutor.execute(() -> summarizeLoop(conversationId, segmentId));
+            String lockKey = conversationId + "#" + segmentId;
+            summaryExecutor.execute(() -> stripedExecutor.run(lockKey,
+                    () -> summarizeLoop(conversationId, segmentId)));
         } catch (Exception e) {
             // 计数失败/队列满丢弃：不阻断主流程，下轮重新触发
             log.warn("[summary] trigger failed, retry next round: {}", e.getMessage());

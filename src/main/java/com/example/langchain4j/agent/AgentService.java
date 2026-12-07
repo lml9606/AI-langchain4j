@@ -919,6 +919,8 @@ public class AgentService {
                 state.tokenUsage(), System.currentTimeMillis() - start, state.done(),
                 state.rootCause(), citations(state), confidence(state), confidenceReason(state),
                 toolTrace(state), state.taskClarify());
+        response.setSkillCode(state.skillCode());
+        response.setSkillVersion(state.skillVersion());
         response.setBusinessData(state.taskData());
         response.setPendingAction(pendingAction(state));
         if (response.getPendingAction() != null) {

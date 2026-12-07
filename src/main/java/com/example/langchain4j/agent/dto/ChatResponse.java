@@ -16,6 +16,10 @@ public class ChatResponse extends BaseResponse {
 
     /** 会话 ID（同时是 LangGraph threadId） */
     private String conversationId;
+    /** 本次命中的 Skill 编码；未命中 Skill 时为空串。 */
+    private String skillCode = "";
+    /** 本次使用的 Skill 版本；未命中 Skill 时为 null。 */
+    private Integer skillVersion;
     /** 最终回答（保证非空，兜底路径也返回降级答案） */
     private String result;
     /** 是否走了兜底节点（业务可据此提示降级） */

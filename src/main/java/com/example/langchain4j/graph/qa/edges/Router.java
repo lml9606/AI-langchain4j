@@ -21,6 +21,12 @@ public class Router {
 
     /** entry 校验通过 → 意图与检索规划 */
     public static final String TO_INTENT_PLAN = "to_intent_plan";
+    /** 意图与检索规划通过 → Skill 路由 */
+    public static final String TO_SKILL_ROUTE = "to_skill_route";
+    /** Skill 路由命中商户额度诊断工作流 → 参数解析 */
+    public static final String TO_MERCHANT_DIAGNOSIS_RESOLVE = "to_merchant_diagnosis_resolve";
+    /** 商户额度诊断参数完整 → 执行节点 */
+    public static final String TO_MERCHANT_DIAGNOSIS = "to_merchant_diagnosis";
     /** 知识问答/代码生成 → 轻量检索探针 */
     public static final String TO_RETRIEVAL_PROBE = "to_retrieval_probe";
     /** 证据不足/复杂问题/质检重查 → 完整检索 */
@@ -94,6 +100,44 @@ public class Router {
             }
             return route("intent-plan", state, TO_FALLBACK);
         };
+    }
+
+    /**
+     * Skill 路由后的下一跳。
+     *
+     * 选中商户额度诊断 Skill 时进入专用固定链路；未选中时复用原意图分流，
+     * 保证 Skill 层关闭或无匹配时旧能力完全不受影响。
+     */
+    public EdgeAction<WorkflowState> afterSkillRoute() {
+        return state -> {
+            if (state.error() != null && !state.error().isBlank()) {
+                return route("skill-route", state, TO_FALLBACK);
+            }
+            if ("MERCHANT_QUOTA_DIAGNOSIS".equals(state.skillWorkflowType())) {
+                return route("skill-route", state, TO_MERCHANT_DIAGNOSIS_RESOLVE);
+            }
+            return afterIntentPlan().apply(state);
+        };
+    }
+
+    /** 商户诊断参数解析后：缺参收尾、错误兜底、参数完整进入只读诊断执行。 */
+    public EdgeAction<WorkflowState> afterMerchantDiagnosisResolve() {
+        return state -> {
+            if (state.taskClarify()) {
+                return route("merchant-diagnosis-resolve", state, TO_FINALIZE);
+            }
+            if (state.error() != null && !state.error().isBlank()) {
+                return route("merchant-diagnosis-resolve", state, TO_FALLBACK);
+            }
+            return route("merchant-diagnosis-resolve", state, TO_MERCHANT_DIAGNOSIS);
+        };
+    }
+
+    /** 商户诊断执行后：图级身份/版本错误兜底；业务拒绝或查询失败交给回答节点解释。 */
+    public EdgeAction<WorkflowState> afterMerchantDiagnosis() {
+        return state -> state.error() != null && !state.error().isBlank()
+                ? route("merchant-diagnosis", state, TO_FALLBACK)
+                : route("merchant-diagnosis", state, TO_TASK_ANSWER);
     }
 
     /** 探针后：证据充分且计划简单 → 直接生成；否则最多升级一次完整检索。 */

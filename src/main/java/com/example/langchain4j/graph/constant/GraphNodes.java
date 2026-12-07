@@ -14,6 +14,15 @@ public final class GraphNodes {
     /** 意图与检索规划节点：一次结构化调用完成意图分类和查询规划。 */
     public static final String NODE_INTENT_PLAN = "intent_plan";
 
+    /** Skill 路由节点：从已发布且当前角色可见的 Skill 中选择一个，未命中则继续原链路。 */
+    public static final String NODE_SKILL_ROUTE = "skill_route";
+
+    /** 商户额度诊断参数解析节点：抽取商户编号和月份，缺参时追问。 */
+    public static final String NODE_MERCHANT_DIAGNOSIS_RESOLVE = "merchant_diagnosis_resolve";
+
+    /** 商户额度诊断节点：执行受控跨商户只读查询并生成证据。 */
+    public static final String NODE_MERCHANT_DIAGNOSIS = "merchant_diagnosis";
+
     /** 轻量检索探针节点：判断证据是否足够，决定快链路或完整检索。 */
     public static final String NODE_RETRIEVAL_PROBE = "retrieval_probe";
 

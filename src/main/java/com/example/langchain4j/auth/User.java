@@ -15,7 +15,7 @@ public class User {
     private String username;
     /** BCrypt 密码哈希（含盐，明文不落库） */
     private String passwordHash;
-    /** 角色（USER / ADMIN；注册默认 USER，管理员由运维 SQL 指定） */
+    /** 角色（USER / SUPPORT / ADMIN；注册默认 USER，客服和管理员由运维 SQL 指定） */
     private String role;
     /** 注册时间 */
     private OffsetDateTime createdAt;

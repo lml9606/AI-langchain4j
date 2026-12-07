@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.langchain4j.business.merchant.MerchantMapper">
+
+    <resultMap id="MerchantMap" type="com.example.langchain4j.business.merchant.Merchant">
+        <id property="id" column="id"/>
+        <result property="merchantNo" column="merchant_no"/>
+        <result property="merchantName" column="merchant_name"/>
+        <result property="ownerUserId" column="owner_user_id"/>
+        <result property="status" column="status"/>
+        <result property="createdBy" column="created_by"/>
+        <result property="updatedBy" column="updated_by"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <sql id="MerchantColumns">
+        id, merchant_no, merchant_name, owner_user_id, status,
+        created_by, updated_by, created_at, updated_at
+    </sql>
+
+    <insert id="insert" parameterType="com.example.langchain4j.business.merchant.Merchant"
+            useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO ai_merchant
+            (merchant_no, merchant_name, owner_user_id, status, created_by, updated_by)
+        VALUES
+            (#{merchantNo}, #{merchantName}, #{ownerUserId}, #{status}, #{createdBy}, #{updatedBy})
+        ON CONFLICT DO NOTHING
+    </insert>
+
+    <select id="selectByNo" resultMap="MerchantMap">
+        SELECT <include refid="MerchantColumns"/>
+        FROM ai_merchant
+        WHERE merchant_no = #{merchantNo}
+    </select>
+
+    <select id="selectByNoForUpdate" resultMap="MerchantMap">
+        SELECT <include refid="MerchantColumns"/>
+        FROM ai_merchant
+        WHERE merchant_no = #{merchantNo}
+        FOR UPDATE
+    </select>
+
+    <select id="selectAll" resultMap="MerchantMap">
+        SELECT <include refid="MerchantColumns"/>
+        FROM ai_merchant
+        ORDER BY created_at DESC, id DESC
+    </select>
+
+    <update id="update" parameterType="com.example.langchain4j.business.merchant.Merchant">
+        UPDATE ai_merchant
+        SET merchant_name = #{merchantName},
+            owner_user_id = #{ownerUserId},
+            status = #{status},
+            updated_by = #{updatedBy},
+            updated_at = now()
+        WHERE id = #{id}
+    </update>
+
+    <insert id="upsertSupportScope">
+        INSERT INTO ai_support_merchant_scope
+            (support_user_id, merchant_id, enabled, granted_by)
+        VALUES
+            (#{supportUserId}, #{merchantId}, #{enabled}, #{grantedBy})
+        ON CONFLICT (support_user_id, merchant_id)
+        DO UPDATE SET enabled = EXCLUDED.enabled,
+                      granted_by = EXCLUDED.granted_by,
+                      updated_at = now()
+    </insert>
+
+    <select id="countEnabledSupportScope" resultType="int">
+        SELECT count(*)
+        FROM ai_support_merchant_scope
+        WHERE support_user_id = #{supportUserId}
+          AND merchant_id = #{merchantId}
+          AND enabled = true
+    </select>
+</mapper>

@@ -35,6 +35,9 @@ import java.util.Map;
  * - memory_extract_saved_total —— 实际入库的记忆条数；
  * - memory_merge_total —— 同义合并命中次数；
  * - memory_recall_total —— 召回注入的记忆条数。
+ * - skill_route_total{skill,workflow,outcome} —— Skill 路由结果；
+ * - skill_route_duration_seconds{workflow} —— Skill 路由耗时；
+ * - skill_execution_total{skill,outcome} —— Skill 工作流执行结果。
  *
  * 线程池指标（队列深度/活跃线程）在 AsyncConfig 注册，此处不重复。
  */
@@ -171,6 +174,40 @@ public class AgentMetrics {
                             "description", "长期记忆召回注入条数")
                     .increment(count);
         }
+    }
+
+    /**
+     * 记录一次 Skill 路由结果。
+     *
+     * @param skillCode 选中编码；未选中时为 none
+     * @param workflow 工作流类型；未选中时为 none
+     * @param outcome success / none / failure
+     * @param costMs 路由耗时
+     */
+    public void recordSkillRoute(String skillCode, String workflow, String outcome, long costMs) {
+        String skill = safeLabel(skillCode);
+        String flow = safeLabel(workflow);
+        registry.counter("skill.route.total",
+                        "skill", skill,
+                        "workflow", flow,
+                        "outcome", safeLabel(outcome))
+                .increment();
+        registry.timer("skill.route.duration", "workflow", flow)
+                .record(Math.max(0, costMs), TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * 记录一次 Skill 工作流执行结果。
+     *
+     * @param skillCode Skill 编码
+     * @param success 是否成功完成
+     * @param costMs 执行耗时
+     */
+    public void recordSkillExecution(String skillCode, boolean success, long costMs) {
+        registry.counter("skill.execution.total",
+                        "skill", safeLabel(skillCode),
+                        "outcome", success ? "success" : "failure")
+                .increment();
     }
 
     /**

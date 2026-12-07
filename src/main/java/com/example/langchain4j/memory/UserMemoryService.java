@@ -5,6 +5,7 @@ import com.example.langchain4j.common.context.BlockType;
 import com.example.langchain4j.common.context.ContextAssembler;
 import com.example.langchain4j.common.context.ContextBlock;
 import com.example.langchain4j.common.context.ContextScene;
+import com.example.langchain4j.common.concurrent.StripedExecutor;
 import com.example.langchain4j.common.trace.TraceSpan;
 import com.example.langchain4j.common.trace.TraceSupport;
 import com.example.langchain4j.common.exception.BizException;
@@ -70,6 +71,8 @@ public class UserMemoryService {
     private final ContextAssembler contextAssembler;
     /** 链路追踪：抽取跑在后台线程，请求已结束时以 late span 形式出现。 */
     private final TraceSupport traceSupport;
+    /** 按 userId 串行：同一用户的记忆合并是读-改-写，不能并发。 */
+    private final StripedExecutor stripedExecutor = new StripedExecutor(16);
 
     /**
      * 注入 Mapper、LLM、提示词、向量服务与记忆专用线程池；服务本身无本地状态。
@@ -248,8 +251,8 @@ public class UserMemoryService {
             return;
         }
         try {
-            memoryExecutor.execute(() ->
-                    extract(userId, conversationId, messageId, taskKey, query, answer));
+            memoryExecutor.execute(() -> stripedExecutor.run(userId, () ->
+                    extract(userId, conversationId, messageId, taskKey, query, answer)));
         } catch (Exception e) {
             markTaskQuietly(taskKey, "FAILED");
             metrics.recordMemoryExtract("failed");
