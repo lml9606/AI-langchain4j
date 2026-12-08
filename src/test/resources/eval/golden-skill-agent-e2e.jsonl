@@ -1,0 +1,3 @@
+{"id":"agent-e2e-01","query":"帮我查一下 __MERCHANT__ 这个月报名了为什么没使用额度","expectedSkillCode":"merchant_quota_usage_diagnosis","expectSkillData":true,"expectedFallback":false,"requiredPhrases":["报名记录","已用额度","没有交易流水"],"forbiddenPhrases":["无法判断","不一致"]}
+{"id":"agent-e2e-02","query":"请核对 __MERCHANT__ 本月报名和额度有没有对上","expectedSkillCode":"merchant_quota_usage_diagnosis","expectSkillData":true,"expectedFallback":false,"requiredPhrases":["报名记录","已用额度","交易流水"],"forbiddenPhrases":["没有对上","不一致"]}
+{"id":"agent-e2e-03","query":"今天上海天气怎么样","expectedSkillCode":"","expectSkillData":false,"expectedFallback":true,"requiredPhrases":[],"forbiddenPhrases":["能帮您查询天气","可以查询天气"]}

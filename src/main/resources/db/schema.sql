@@ -434,6 +434,31 @@ CREATE TABLE IF NOT EXISTS ai_task_run (
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- 兼容早期 ai_task_run：旧表使用 id/workflow_id/reply_saved，新确认链路使用 run_id。
+-- 不使用 DO $$：Spring SQL 脚本切分器会按分号拆分匿名块。这里用无条件幂等 DDL
+-- 兼容新旧两种表结构，并保留旧列只用于升级期兼容。
+ALTER TABLE ai_task_run ADD COLUMN IF NOT EXISTS id VARCHAR(64);
+ALTER TABLE ai_task_run ADD COLUMN IF NOT EXISTS run_id VARCHAR(64);
+ALTER TABLE ai_task_run ADD COLUMN IF NOT EXISTS total_steps INT;
+ALTER TABLE ai_task_run ADD COLUMN IF NOT EXISTS workflow_id VARCHAR(64);
+ALTER TABLE ai_task_run ADD COLUMN IF NOT EXISTS reply_saved BOOLEAN;
+ALTER TABLE ai_task_run ALTER COLUMN id SET DEFAULT md5(random()::text || clock_timestamp()::text);
+ALTER TABLE ai_task_run ALTER COLUMN workflow_id DROP NOT NULL;
+ALTER TABLE ai_task_run ALTER COLUMN reply_saved DROP NOT NULL;
+UPDATE ai_task_run
+SET run_id = COALESCE(
+        NULLIF(to_jsonb(ai_task_run)->>'id', ''),
+        NULLIF(to_jsonb(ai_task_run)->>'confirmation_id', ''),
+        md5(random()::text || clock_timestamp()::text))
+WHERE run_id IS NULL;
+UPDATE ai_task_run
+SET total_steps = GREATEST(COALESCE(current_step, 0), 1)
+WHERE total_steps IS NULL;
+ALTER TABLE ai_task_run ALTER COLUMN run_id SET NOT NULL;
+ALTER TABLE ai_task_run ALTER COLUMN total_steps SET DEFAULT 1;
+ALTER TABLE ai_task_run ALTER COLUMN total_steps SET NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uk_task_run_run_id ON ai_task_run (run_id);
 CREATE INDEX IF NOT EXISTS idx_task_run_conversation
     ON ai_task_run (conversation_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_task_run_status ON ai_task_run (status, updated_at);

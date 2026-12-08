@@ -6,6 +6,8 @@ target/
 
 application-local.yml
 application-local.properties
+.env
+.env.*
 
 ### STS ###
 .apt_generated
